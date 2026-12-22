@@ -1,3 +1,6 @@
+# VS Code extension packages
+*.vsix
+
 # Logs
 logs
 *.log

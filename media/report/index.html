@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PluginMap report</title>
+<link rel="stylesheet" href="report.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="6" r="2.2"/><circle cx="19" cy="6" r="2.2"/><circle cx="12" cy="12" r="2.4"/><circle cx="5" cy="18" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M6.9 7.2 10.1 10.6M17.1 7.2 13.9 10.6M6.9 16.8 10.1 13.4M17.1 16.8 13.9 13.4M7.2 6h9.6M7.2 18h9.6"/></svg>
+    <div>
+      <h1>PluginMap</h1>
+      <p id="root" class="muted"></p>
+    </div>
+  </div>
+  <nav id="tabs" role="tablist" aria-label="Views">
+    <button role="tab" data-tab="overview">Overview</button>
+    <button role="tab" data-tab="network">Network</button>
+    <button role="tab" data-tab="circle">Circle</button>
+    <button role="tab" data-tab="flow">Flow</button>
+    <button role="tab" data-tab="sunburst">Sunburst</button>
+    <button role="tab" data-tab="space">3D</button>
+    <button role="tab" data-tab="table">Connections</button>
+  </nav>
+  <div class="right">
+    <input id="search" type="search" placeholder="Search components…" aria-label="Search components">
+    <span id="live" class="live" hidden title="Updates as you edit files in VS Code">● Live</span>
+    <button id="theme" class="ghost" title="Switch light / dark">◐</button>
+  </div>
+</header>
+
+<div id="filters" class="filters">
+  <div id="kindChips" class="chips" aria-label="Kinds"></div>
+  <div class="chips" aria-label="Connections">
+    <button class="chip" data-conf="declared" title="Written in frontmatter or JSON config"><span class="ln solid"></span>Declared</button>
+    <button class="chip" data-conf="link" title="An explicit path, link, @import, /command or subagent_type"><span class="ln dashed"></span>Link</button>
+    <button class="chip" data-conf="mention" title="A name mentioned in plain text (a best guess)"><span class="ln dotted"></span>Mention</button>
+    <button class="chip" id="membership" title="Lines from each plugin to its components"><span class="ln faint"></span>Membership</button>
+  </div>
+</div>
+
+<main id="view"></main>
+
+<aside id="details" class="details" hidden aria-live="polite"></aside>
+<div id="toast" class="toast" hidden></div>
+
+<script src="lib/echarts.min.js"></script>
+<script src="lib/3d-force-graph.min.js"></script>
+<script src="report.js"></script>
+</body>
+</html>

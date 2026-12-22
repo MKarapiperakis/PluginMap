@@ -1,0 +1,221 @@
+{
+  "name": "pluginmap",
+  "displayName": "PluginMap",
+  "description": "See how the skills, agents, commands, hooks, MCP servers and rules of a Claude Code plugin connect, in several interactive views.",
+  "version": "0.1.0",
+  "publisher": "MKarapiperakis",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MKarapiperakis/skills-graph.git"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "claude code",
+    "plugin",
+    "skills",
+    "agents",
+    "graph"
+  ],
+  "main": "./out/src/extension.js",
+  "activationEvents": [
+    "workspaceContains:**/.claude-plugin/plugin.json",
+    "workspaceContains:**/SKILL.md",
+    "workspaceContains:**/.claude/**"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "pluginmap",
+          "title": "PluginMap",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "pluginmap": [
+        {
+          "id": "pluginmap.components",
+          "name": "Components"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "pluginmap.components",
+        "contents": "No Claude plugins, skills, agents or commands were found in this workspace.\n[Refresh](command:pluginmap.refresh)"
+      }
+    ],
+    "commands": [
+      {
+        "command": "pluginmap.showGraph",
+        "title": "Open Graph",
+        "category": "PluginMap",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "pluginmap.refresh",
+        "title": "Refresh",
+        "category": "PluginMap",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "pluginmap.exportMermaid",
+        "title": "Export as Mermaid Diagram",
+        "category": "PluginMap"
+      },
+      {
+        "command": "pluginmap.exportJson",
+        "title": "Export as JSON",
+        "category": "PluginMap"
+      },
+      {
+        "command": "pluginmap.showNodeInGraph",
+        "title": "Show in Graph",
+        "category": "PluginMap",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "pluginmap.openReport",
+        "title": "Open Interactive Report in Browser",
+        "category": "PluginMap",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "pluginmap.exportReport",
+        "title": "Export Interactive Report as HTML File",
+        "category": "PluginMap"
+      },
+      {
+        "command": "pluginmap.stopReportServer",
+        "title": "Stop Report Server",
+        "category": "PluginMap"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "pluginmap.openReport",
+          "when": "explorerResourceIsFolder",
+          "group": "pluginmap@1"
+        },
+        {
+          "command": "pluginmap.exportReport",
+          "when": "explorerResourceIsFolder",
+          "group": "pluginmap@2"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "pluginmap.showGraph",
+          "when": "view == pluginmap.components",
+          "group": "navigation@1"
+        },
+        {
+          "command": "pluginmap.openReport",
+          "when": "view == pluginmap.components",
+          "group": "navigation@1"
+        },
+        {
+          "command": "pluginmap.refresh",
+          "when": "view == pluginmap.components",
+          "group": "navigation@2"
+        },
+        {
+          "command": "pluginmap.exportMermaid",
+          "when": "view == pluginmap.components"
+        },
+        {
+          "command": "pluginmap.exportJson",
+          "when": "view == pluginmap.components"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "pluginmap.showNodeInGraph",
+          "when": "view == pluginmap.components && viewItem == pluginmapNode",
+          "group": "inline"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "pluginmap.showNodeInGraph",
+          "when": "false"
+        },
+        {
+          "command": "pluginmap.stopReportServer",
+          "when": "pluginmap.reportRunning"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "PluginMap",
+      "properties": {
+        "pluginmap.includeUserConfig": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also scan your personal ~/.claude folder (skills, agents, commands, CLAUDE.md, hooks)."
+        },
+        "pluginmap.detectMentions": {
+          "type": "boolean",
+          "default": true,
+          "description": "Find connections where a file names another skill or agent in plain text. These are shown as dotted lines because they are inferred."
+        },
+        "pluginmap.reportOrphans": {
+          "type": "boolean",
+          "default": true,
+          "description": "Report skills and agents that no other component refers to (as information in the Problems panel)."
+        },
+        "pluginmap.maxDepth": {
+          "type": "number",
+          "default": 8,
+          "minimum": 1,
+          "description": "How many folder levels deep to search for plugins."
+        },
+        "pluginmap.ignoreFolders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "node_modules",
+            ".git",
+            "out",
+            "dist",
+            ".vscode-test",
+            "__pycache__",
+            ".venv",
+            "venv"
+          ],
+          "description": "Folder names to skip while scanning."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "npm run compile && node --test out/test/graph.test.js",
+    "package": "vsce package"
+  },
+  "dependencies": {
+    "3d-force-graph": "^1.81.6",
+    "cytoscape": "^3.30.0",
+    "echarts": "^6.1.0",
+    "yaml": "^2.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/vsce": "^3.2.0",
+    "typescript": "^5.6.0"
+  }
+}

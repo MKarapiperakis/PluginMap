@@ -1,0 +1,795 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { frontmatterKeyLine, lineLocator, parseMarkdown, ParsedMarkdown, splitList, stringField } from './frontmatter';
+import {
+  CONFIDENCE_RANK, Confidence, EdgeKind, Graph, GraphEdge, GraphNode, NodeKind, Problem, Severity,
+} from './model';
+
+export interface BuildOptions {
+  /** Folders to scan, usually the workspace folders. */
+  roots: string[];
+  includeUserConfig?: boolean;
+  homeDir?: string;
+  maxDepth?: number;
+  ignoreFolders?: string[];
+  detectMentions?: boolean;
+  reportOrphans?: boolean;
+}
+
+export const DEFAULT_IGNORE = ['node_modules', '.git', 'out', 'dist', '.vscode-test', '__pycache__', '.venv', 'venv'];
+
+/** Agents that ship with Claude Code; referring to them is not an error. */
+const BUILT_IN_AGENTS = new Set(['explore', 'plan', 'general-purpose', 'statusline-setup', 'claude-code-guide']);
+const SCRIPT_EXT = new Set(['.sh', '.bash', '.zsh', '.py', '.js', '.mjs', '.cjs', '.ts', '.ps1', '.rb', '.go']);
+
+type ScopeKind = 'plugin' | 'project' | 'user' | 'folder';
+
+interface Scope {
+  id: string;
+  name: string;
+  kind: ScopeKind;
+  /** The plugin folder or the .claude folder. */
+  dir: string;
+  nodeId: string;
+}
+
+interface MdComponent {
+  node: GraphNode;
+  parsed: ParsedMarkdown;
+  scope: Scope;
+}
+
+interface PendingText {
+  node: GraphNode;
+  text: string;
+  scope: Scope;
+  /** Folder that relative paths in the text are resolved against. */
+  baseDir: string;
+  line?: number;
+}
+
+export function buildGraph(options: BuildOptions): Graph {
+  return new GraphBuilder(options).build();
+}
+
+class GraphBuilder {
+  private readonly nodes = new Map<string, GraphNode>();
+  private readonly edges = new Map<string, GraphEdge>();
+  private readonly problems: Problem[] = [];
+  private readonly md: MdComponent[] = [];
+  private readonly commandTexts: PendingText[] = [];
+  private readonly scopes: Scope[] = [];
+  private readonly scopeById = new Map<string, Scope>();
+  /** File path key -> node id, for every component that is a file. */
+  private readonly fileToNode = new Map<string, string>();
+  private readonly claimed = new Set<string>();
+  private readonly folderScopes = new Map<string, Scope>();
+  private readonly ignore: Set<string>;
+  private readonly home: string;
+  private readonly maxDepth: number;
+
+  constructor(private readonly options: BuildOptions) {
+    this.ignore = new Set(options.ignoreFolders ?? DEFAULT_IGNORE);
+    this.home = options.homeDir ?? os.homedir();
+    this.maxDepth = options.maxDepth ?? 8;
+  }
+
+  build(): Graph {
+    for (const root of this.options.roots) {
+      if (!isDir(root)) { continue; }
+      if (path.basename(root) === '.claude') {
+        this.addProjectScope(root, path.dirname(root), 'project');
+      }
+      this.walk(root, 0, root, undefined);
+    }
+    if (this.options.includeUserConfig) {
+      const userDir = path.join(this.home, '.claude');
+      if (isDir(userDir) && !this.claimed.has(key(userDir))) {
+        this.addProjectScope(userDir, userDir, 'user');
+      }
+    }
+
+    this.resolveDeclared();
+    for (const c of this.md) { this.scanText({ node: c.node, text: c.parsed.body, scope: c.scope, baseDir: path.dirname(c.node.file!), line: c.parsed.bodyStartLine }, true); }
+    for (const t of this.commandTexts) { this.scanText(t, false); }
+    if (this.options.reportOrphans ?? true) { this.findOrphans(); }
+
+    const counts = new Map<string, number>();
+    for (const p of this.problems) {
+      if (p.nodeId) { counts.set(p.nodeId, (counts.get(p.nodeId) ?? 0) + 1); }
+    }
+    for (const n of this.nodes.values()) {
+      const c = counts.get(n.id);
+      if (c) { n.meta.problems = c; }
+    }
+
+    return {
+      nodes: [...this.nodes.values()],
+      edges: [...this.edges.values()],
+      problems: this.problems,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  // ---------------------------------------------------------------- discovery
+
+  private walk(dir: string, depth: number, root: string, ctx: Scope | undefined): void {
+    if (depth > this.maxDepth) { return; }
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+
+    const manifest = path.join(dir, '.claude-plugin', 'plugin.json');
+    if (isFile(manifest) && !this.claimed.has(key(dir))) {
+      ctx = this.addPluginScope(dir, manifest);
+    }
+    const dotClaude = path.join(dir, '.claude');
+    if (isDir(dotClaude) && !this.claimed.has(key(dotClaude))) {
+      const isHome = key(dir) === key(this.home);
+      const s = this.addProjectScope(dotClaude, dir, isHome ? 'user' : 'project');
+      if (!ctx || ctx.kind === 'folder') { ctx = s; }
+    }
+
+    // Loose files that no plugin or .claude folder claimed.
+    const lower = new Map(entries.filter(e => e.isFile()).map(e => [e.name.toLowerCase(), e.name]));
+    const skillFile = lower.get('skill.md');
+    if (skillFile && !this.claimed.has(key(path.join(dir, skillFile)))) {
+      this.addSkill(ctx ?? this.folderScope(root), dir);
+    }
+    for (const memory of ['claude.md', 'claude.local.md']) {
+      const actual = lower.get(memory);
+      if (!actual) { continue; }
+      const f = path.join(dir, actual);
+      if (!this.claimed.has(key(f))) {
+        this.addMarkdown(ctx ?? this.folderScope(root), 'rule', f, path.relative(root, f).replace(/\\/g, '/') || actual);
+      }
+    }
+    const base = path.basename(dir);
+    if (base === 'agents' || base === 'commands') {
+      for (const e of entries) {
+        if (!e.isFile() || !e.name.toLowerCase().endsWith('.md')) { continue; }
+        const f = path.join(dir, e.name);
+        if (this.claimed.has(key(f))) { continue; }
+        const kind: NodeKind = base === 'agents' ? 'agent' : 'command';
+        // Outside a plugin or .claude folder, only count files that look the part.
+        if (kind === 'agent' && !looksLikeAgent(f)) { continue; }
+        if (kind === 'command' && !ctx && !hasFrontmatter(f)) { continue; }
+        this.addMarkdown(ctx ?? this.folderScope(root), kind, f);
+      }
+    }
+
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name === '.claude' || this.ignore.has(e.name)) { continue; }
+      this.walk(path.join(dir, e.name), depth + 1, root, ctx);
+    }
+  }
+
+  private newScope(kind: ScopeKind, name: string, dir: string, file: string | undefined, description?: string, meta: GraphNode['meta'] = {}): Scope {
+    let id = name;
+    for (let i = 2; this.scopeById.has(id); i++) { id = `${name}#${i}`; }
+    const nodeKind: NodeKind = kind === 'plugin' ? 'plugin' : 'project';
+    const node = this.addNode({
+      id: `${nodeKind}:${id}`, kind: nodeKind, name, scopeId: id, file, line: 0, description,
+      meta: { ...meta, scopeKind: kind, dir },
+    });
+    const scope: Scope = { id, name, kind, dir, nodeId: node.id };
+    this.scopes.push(scope);
+    this.scopeById.set(id, scope);
+    this.claimed.add(key(dir));
+    return scope;
+  }
+
+  private folderScope(root: string): Scope {
+    const k = key(root);
+    let s = this.folderScopes.get(k);
+    if (!s) {
+      s = this.newScope('folder', path.basename(root) || root, root, undefined, 'Files found outside a plugin or .claude folder');
+      this.folderScopes.set(k, s);
+    }
+    return s;
+  }
+
+  private addPluginScope(dir: string, manifestFile: string): Scope {
+    const text = readText(manifestFile) ?? '';
+    let manifest: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (parsed && typeof parsed === 'object') { manifest = parsed as Record<string, unknown>; }
+    } catch (e) {
+      this.problem('error', 'invalid-json', `plugin.json is not valid JSON: ${errMsg(e)}`, manifestFile, 0);
+    }
+    const name = typeof manifest.name === 'string' && manifest.name ? manifest.name : path.basename(dir);
+    const author = manifest.author && typeof manifest.author === 'object' ? (manifest.author as Record<string, unknown>).name : manifest.author;
+    const scope = this.newScope('plugin', name, dir, manifestFile, stringField(manifest, 'description'), {
+      version: stringField(manifest, 'version'),
+      author: typeof author === 'string' ? author : undefined,
+    });
+    this.claimed.add(key(manifestFile));
+    if (!manifest.name) {
+      this.problem('warning', 'missing-name', 'plugin.json has no "name"', manifestFile, 0, scope.nodeId);
+    }
+
+    const extra = (k: string) => splitPaths(manifest[k]).map(p => path.resolve(dir, p));
+    for (const d of [path.join(dir, 'skills'), ...extra('skills')]) { this.collectSkills(scope, d); }
+    for (const d of [path.join(dir, 'agents'), ...extra('agents')]) { this.collectMarkdown(scope, 'agent', d); }
+    for (const d of [path.join(dir, 'commands'), ...extra('commands')]) { this.collectMarkdown(scope, 'command', d); }
+
+    this.collectHooksFile(scope, path.join(dir, 'hooks', 'hooks.json'), dir);
+    if (typeof manifest.hooks === 'string' || Array.isArray(manifest.hooks)) {
+      for (const p of extra('hooks')) { this.collectHooksFile(scope, p, dir); }
+    } else if (manifest.hooks && typeof manifest.hooks === 'object') {
+      const h = manifest.hooks as Record<string, unknown>;
+      const inner = h.hooks && typeof h.hooks === 'object' ? h.hooks as Record<string, unknown> : h;
+      this.collectHooks(scope, inner, manifestFile, text, dir);
+    }
+
+    this.collectMcpFile(scope, path.join(dir, '.mcp.json'), dir);
+    if (typeof manifest.mcpServers === 'string' || Array.isArray(manifest.mcpServers)) {
+      for (const p of extra('mcpServers')) { this.collectMcpFile(scope, p, dir); }
+    } else if (manifest.mcpServers && typeof manifest.mcpServers === 'object') {
+      this.collectMcp(scope, manifest.mcpServers as Record<string, unknown>, manifestFile, text, dir);
+    }
+
+    for (const memory of ['CLAUDE.md', 'CLAUDE.local.md']) {
+      const f = path.join(dir, memory);
+      if (isFile(f)) { this.addMarkdown(scope, 'rule', f, memory); }
+    }
+    return scope;
+  }
+
+  /** A .claude folder (project or ~/.claude). baseDir holds CLAUDE.md and .mcp.json for projects. */
+  private addProjectScope(claudeDir: string, baseDir: string, kind: 'project' | 'user'): Scope {
+    const name = kind === 'user' ? '~/.claude' : `${path.basename(baseDir)}/.claude`;
+    const scope = this.newScope(kind, name, claudeDir, undefined, kind === 'user' ? 'Your personal Claude Code configuration' : 'Project configuration');
+
+    this.collectSkills(scope, path.join(claudeDir, 'skills'));
+    this.collectMarkdown(scope, 'agent', path.join(claudeDir, 'agents'));
+    this.collectMarkdown(scope, 'command', path.join(claudeDir, 'commands'));
+    for (const f of listMarkdown(path.join(claudeDir, 'rules'))) {
+      this.addMarkdown(scope, 'rule', f, path.relative(claudeDir, f).replace(/\\/g, '/'));
+    }
+    const memories = kind === 'user'
+      ? [path.join(claudeDir, 'CLAUDE.md')]
+      : [path.join(baseDir, 'CLAUDE.md'), path.join(baseDir, 'CLAUDE.local.md'), path.join(claudeDir, 'CLAUDE.md')];
+    for (const f of memories) {
+      if (isFile(f)) { this.addMarkdown(scope, 'rule', f, path.relative(baseDir, f).replace(/\\/g, '/')); }
+    }
+    for (const s of ['settings.json', 'settings.local.json']) {
+      const f = path.join(claudeDir, s);
+      const text = readText(f);
+      if (text === undefined) { continue; }
+      const json = parseJson(text);
+      if (json && typeof json.hooks === 'object' && json.hooks) {
+        this.collectHooks(scope, json.hooks as Record<string, unknown>, f, text, baseDir);
+      }
+    }
+    if (kind === 'project') { this.collectMcpFile(scope, path.join(baseDir, '.mcp.json'), baseDir); }
+    return scope;
+  }
+
+  private collectSkills(scope: Scope, dir: string): void {
+    if (!isDir(dir)) { return; }
+    if (findSkillFile(dir)) { this.addSkill(scope, dir); return; }
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (e.isDirectory()) {
+        const sub = path.join(dir, e.name);
+        if (findSkillFile(sub)) { this.addSkill(scope, sub); }
+      }
+    }
+  }
+
+  private addSkill(scope: Scope, skillDir: string): void {
+    const file = findSkillFile(skillDir);
+    if (!file) { return; }
+    const node = this.addMarkdown(scope, 'skill', file, path.basename(skillDir));
+    if (!node) { return; }
+    const declared = node.meta.declaredName;
+    if (typeof declared === 'string' && declared !== path.basename(skillDir)) {
+      this.problem('warning', 'name-mismatch', `Skill name "${declared}" does not match its folder "${path.basename(skillDir)}"`, file, 1, node.id);
+    }
+  }
+
+  private collectMarkdown(scope: Scope, kind: 'agent' | 'command', dir: string): void {
+    for (const f of listMarkdown(dir)) { this.addMarkdown(scope, kind, f); }
+  }
+
+  private addMarkdown(scope: Scope, kind: NodeKind, file: string, fallbackName?: string): GraphNode | undefined {
+    const k = key(file);
+    if (this.claimed.has(k)) { return undefined; }
+    this.claimed.add(k);
+    const text = readText(file);
+    if (text === undefined) { return undefined; }
+    const parsed = parseMarkdown(text);
+    const fm = parsed.data;
+    const declaredName = stringField(fm, 'name');
+    const fileName = path.basename(file, path.extname(file));
+
+    let name: string;
+    if (kind === 'skill' || kind === 'rule') { name = kind === 'skill' ? (declaredName ?? fallbackName ?? fileName) : (fallbackName ?? fileName); }
+    else if (kind === 'agent') { name = declaredName ?? fileName; }
+    else { name = fileName; }
+
+    let id = `${kind}:${scope.id}:${name}`;
+    if (this.nodes.has(id)) {
+      this.problem('warning', 'duplicate-name', `Another ${kind} in "${scope.name}" is already named "${name}"`, file, 0);
+      for (let i = 2; this.nodes.has(id); i++) { id = `${kind}:${scope.id}:${name}#${i}`; }
+    }
+
+    const meta: GraphNode['meta'] = { declaredName };
+    for (const field of ['model', 'tools', 'allowed-tools', 'skills', 'argument-hint', 'color', 'context', 'agent']) {
+      const v = fm[field];
+      if (v === undefined || v === null) { continue; }
+      meta[field] = Array.isArray(v) ? splitList(v) : String(v);
+    }
+    const node = this.addNode({ id, kind, name, scopeId: scope.id, file, line: 0, description: stringField(fm, 'description'), meta });
+    this.fileToNode.set(k, id);
+    this.addEdge(scope.nodeId, id, 'contains', 'declared');
+    this.md.push({ node, parsed, scope });
+
+    if (parsed.error) {
+      this.problem('error', 'invalid-frontmatter', `Frontmatter is not valid YAML: ${parsed.error}`, file, 0, id);
+    }
+    if (kind === 'skill' && !node.description) {
+      this.problem('warning', 'missing-description', 'Skill has no "description"; Claude uses it to decide when to load the skill', file, 0, id);
+    }
+    if (kind === 'agent') {
+      if (!declaredName) { this.problem('warning', 'missing-name', 'Agent has no "name" in its frontmatter', file, 0, id); }
+      if (!node.description) { this.problem('warning', 'missing-description', 'Agent has no "description"; Claude uses it to decide when to delegate', file, 0, id); }
+    }
+    if (kind === 'command' && !node.description) {
+      this.problem('info', 'missing-description', 'Command has no "description"', file, 0, id);
+    }
+    return node;
+  }
+
+  private collectHooksFile(scope: Scope, file: string, baseDir: string): void {
+    const text = readText(file);
+    if (text === undefined) { return; }
+    this.claimed.add(key(file));
+    const json = parseJson(text);
+    if (!json) {
+      this.problem('error', 'invalid-json', 'Hooks file is not valid JSON', file, 0, scope.nodeId);
+      return;
+    }
+    const hooks = json.hooks && typeof json.hooks === 'object' ? json.hooks as Record<string, unknown> : json;
+    this.collectHooks(scope, hooks, file, text, baseDir);
+  }
+
+  private collectHooks(scope: Scope, hooks: Record<string, unknown>, file: string, text: string, baseDir: string): void {
+    for (const [event, entries] of Object.entries(hooks)) {
+      if (!Array.isArray(entries)) { continue; }
+      entries.forEach((entry: unknown, i: number) => {
+        if (!entry || typeof entry !== 'object') { return; }
+        const e = entry as Record<string, unknown>;
+        if (!Array.isArray(e.hooks)) { return; }
+        const matcher = typeof e.matcher === 'string' ? e.matcher : '';
+        const label = matcher && matcher !== '*' ? `${event} · ${matcher}` : event;
+        const commands: string[] = [];
+        for (const h of e.hooks as unknown[]) {
+          if (!h || typeof h !== 'object') { continue; }
+          const hh = h as Record<string, unknown>;
+          if (typeof hh.command === 'string') { commands.push(hh.command); }
+          if (typeof hh.prompt === 'string') { commands.push(hh.prompt); }
+        }
+        const line = lineOf(text, `"${event}"`);
+        const node = this.addNode({
+          id: `hook:${scope.id}:${event}:${i}:${key(file)}`, kind: 'hook', name: label, scopeId: scope.id, file, line,
+          description: commands.join('\n'), meta: { event, matcher, commands },
+        });
+        this.addEdge(scope.nodeId, node.id, 'contains', 'declared');
+
+        for (const token of matcher.split('|').map(t => t.trim())) {
+          if (token.startsWith('mcp__')) {
+            const server = this.resolveMcp(token, scope);
+            if (server) { this.addEdge(node.id, server.id, 'uses-mcp', 'declared', `matcher: ${matcher}`, file, line); }
+          } else if (/^[A-Z][A-Za-z]+$/.test(token)) {
+            this.addEdge(node.id, this.toolNode(token).id, 'uses-tool', 'declared', `matcher: ${matcher}`, file, line);
+          }
+        }
+        for (const c of commands) { this.commandTexts.push({ node, text: c, scope, baseDir, line }); }
+      });
+    }
+  }
+
+  private collectMcpFile(scope: Scope, file: string, baseDir: string): void {
+    const text = readText(file);
+    if (text === undefined) { return; }
+    this.claimed.add(key(file));
+    const json = parseJson(text);
+    if (!json) {
+      this.problem('error', 'invalid-json', 'MCP config is not valid JSON', file, 0, scope.nodeId);
+      return;
+    }
+    const servers = json.mcpServers && typeof json.mcpServers === 'object' ? json.mcpServers as Record<string, unknown> : json;
+    this.collectMcp(scope, servers, file, text, baseDir);
+  }
+
+  private collectMcp(scope: Scope, servers: Record<string, unknown>, file: string, text: string, baseDir: string): void {
+    for (const [name, cfg] of Object.entries(servers)) {
+      if (!cfg || typeof cfg !== 'object') { continue; }
+      const c = cfg as Record<string, unknown>;
+      const args = Array.isArray(c.args) ? c.args.map(String) : [];
+      const command = typeof c.command === 'string' ? c.command : undefined;
+      const url = typeof c.url === 'string' ? c.url : undefined;
+      const line = lineOf(text, `"${name}"`);
+      const node = this.addNode({
+        id: `mcp:${scope.id}:${name}`, kind: 'mcp', name, scopeId: scope.id, file, line,
+        description: url ?? [command, ...args].filter(Boolean).join(' '),
+        meta: { transport: typeof c.type === 'string' ? c.type : (url ? 'http' : 'stdio'), command, url, args },
+      });
+      this.addEdge(scope.nodeId, node.id, 'contains', 'declared');
+      const cmdText = [command, ...args].filter(Boolean).join(' ');
+      if (cmdText) { this.commandTexts.push({ node, text: cmdText, scope, baseDir, line }); }
+    }
+  }
+
+  // --------------------------------------------------------------- resolution
+
+  private readonly index = new Map<string, GraphNode[]>();
+
+  private buildIndex(): void {
+    this.index.clear();
+    for (const n of this.nodes.values()) {
+      if (n.kind !== 'skill' && n.kind !== 'agent' && n.kind !== 'command' && n.kind !== 'mcp') { continue; }
+      const names = new Set([n.name.toLowerCase()]);
+      const declared = n.meta.declaredName;
+      if (typeof declared === 'string') { names.add(declared.toLowerCase()); }
+      for (const nm of names) {
+        const k = `${n.kind}:${nm}`;
+        const list = this.index.get(k) ?? [];
+        list.push(n);
+        this.index.set(k, list);
+      }
+    }
+  }
+
+  /** Finds a component by name, preferring the same scope. Accepts "plugin:name". */
+  private resolve(kind: NodeKind, ref: string, from: Scope): GraphNode | undefined {
+    let name = ref.trim().replace(/^["'`]|["'`]$/g, '');
+    let scopeName: string | undefined;
+    const colon = name.indexOf(':');
+    if (colon > 0) { scopeName = name.slice(0, colon); name = name.slice(colon + 1); }
+    const candidates = this.index.get(`${kind}:${name.toLowerCase()}`) ?? [];
+    if (candidates.length === 0) { return undefined; }
+    if (scopeName) {
+      const m = candidates.find(n => this.scopeById.get(n.scopeId ?? '')?.name === scopeName);
+      if (m) { return m; }
+    }
+    return candidates.find(n => n.scopeId === from.id) ?? candidates[0];
+  }
+
+  /** mcp__server__tool, including plugin servers named mcp__plugin_<plugin>_<server>__tool. */
+  private resolveMcp(token: string, from: Scope): GraphNode | undefined {
+    const m = /^mcp__(.+?)(?:__|$)/.exec(token);
+    if (!m) { return undefined; }
+    const server = m[1];
+    const direct = this.resolve('mcp', server, from);
+    if (direct) { return direct; }
+    const pm = /^plugin_(.+)$/.exec(server);
+    if (pm) {
+      for (const n of this.nodes.values()) {
+        if (n.kind === 'mcp' && pm[1].endsWith('_' + n.name)) { return n; }
+      }
+    }
+    return undefined;
+  }
+
+  private resolveDeclared(): void {
+    this.buildIndex();
+    for (const c of this.md) {
+      const { node, parsed, scope } = c;
+      const fm = parsed.data;
+      const file = node.file!;
+
+      for (const ref of splitList(fm.skills)) {
+        const line = frontmatterKeyLine(parsed, 'skills');
+        const target = this.resolve('skill', ref, scope);
+        if (target) { this.addEdge(node.id, target.id, 'uses-skill', 'declared', `skills: ${ref}`, file, line); }
+        else { this.problem('error', 'unknown-skill', `Unknown skill "${ref}" in "skills"`, file, line, node.id); }
+      }
+
+      for (const field of ['tools', 'allowed-tools', 'allowedTools']) {
+        const line = frontmatterKeyLine(parsed, field);
+        for (const token of splitList(fm[field])) {
+          const base = token.replace(/\(.*$/, '').trim();
+          if (base.startsWith('mcp__')) {
+            const server = this.resolveMcp(base, scope);
+            if (server) { this.addEdge(node.id, server.id, 'uses-mcp', 'declared', `${field}: ${token}`, file, line); }
+            else { this.problem('warning', 'unknown-mcp', `No MCP server found for "${base}"`, file, line, node.id); }
+          } else if (/^[A-Z][A-Za-z]+$/.test(base)) {
+            this.addEdge(node.id, this.toolNode(base).id, 'uses-tool', 'declared', `${field}: ${token}`, file, line);
+          }
+        }
+      }
+
+      const agentRef = stringField(fm, 'agent');
+      if (agentRef) {
+        const line = frontmatterKeyLine(parsed, 'agent');
+        const target = this.resolve('agent', agentRef, scope);
+        if (target) { this.addEdge(node.id, target.id, 'delegates', 'declared', `agent: ${agentRef}`, file, line); }
+        else if (!BUILT_IN_AGENTS.has(agentRef.toLowerCase())) {
+          this.problem('warning', 'unknown-agent', `Unknown agent "${agentRef}" in "agent"`, file, line, node.id);
+        }
+      }
+    }
+  }
+
+  private mentionPatterns?: { kind: 'skill' | 'agent'; name: string; re: RegExp; needsContext: boolean }[];
+
+  private scanText(t: PendingText, isMarkdown: boolean): void {
+    const { node, text, scope, baseDir } = t;
+    const file = node.file;
+    const locate = lineLocator(text);
+    const lineAt = (offset: number) => (isMarkdown ? (t.line ?? 0) + locate(offset) : t.line);
+    const lineText = (offset: number) => {
+      const start = text.lastIndexOf('\n', offset - 1) + 1;
+      const end = text.indexOf('\n', offset);
+      return text.slice(start, end < 0 ? undefined : end).trim().slice(0, 160);
+    };
+    const inFence = fenceTester(text);
+    const seenPaths = new Set<string>();
+    const linkFile = (target: string, offset: number, raw: string) => {
+      const k = key(target);
+      if (seenPaths.has(k) || (file && k === key(file))) { return; }
+      seenPaths.add(k);
+      const ext = path.extname(target).toLowerCase();
+      const targetId = this.fileToNode.get(k) ?? this.fileNode(target, scope).id;
+      const edgeKind: EdgeKind = SCRIPT_EXT.has(ext) ? 'runs' : this.kindOfEdgeTo(targetId);
+      this.addEdge(node.id, targetId, edgeKind, 'link', raw, file, lineAt(offset));
+    };
+
+    // ${CLAUDE_PLUGIN_ROOT}/path
+    for (const m of text.matchAll(/\$\{?CLAUDE_PLUGIN_ROOT\}?[\\/]([\w.\-\/\\]+)/g)) {
+      const root = scope.kind === 'plugin' ? scope.dir : baseDir;
+      const target = path.resolve(root, m[1].replace(/["']+$/, ''));
+      if (isFile(target)) { linkFile(target, m.index!, m[0]); }
+      else if (!inFence(m.index!)) { this.problem('warning', 'broken-path', `"${m[0]}" does not exist`, file, lineAt(m.index!), node.id); }
+    }
+    // $CLAUDE_PROJECT_DIR/path
+    for (const m of text.matchAll(/\$\{?CLAUDE_PROJECT_DIR\}?[\\/]([\w.\-\/\\]+)/g)) {
+      const projectDir = scope.kind === 'project' ? path.dirname(scope.dir) : baseDir;
+      const target = path.resolve(projectDir, m[1].replace(/["']+$/, ''));
+      if (isFile(target)) { linkFile(target, m.index!, m[0]); }
+    }
+
+    if (isMarkdown) {
+      // [text](relative/path.md)
+      for (const m of text.matchAll(/\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
+        let target = m[1];
+        if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('#')) { continue; }
+        target = target.replace(/[#?].*$/, '');
+        try { target = decodeURIComponent(target); } catch { /* keep as is */ }
+        if (!target) { continue; }
+        const abs = path.resolve(baseDir, target);
+        if (exists(abs)) { if (isFile(abs)) { linkFile(abs, m.index!, m[0]); } }
+        else if (!inFence(m.index!)) { this.problem('warning', 'broken-link',`Link target "${m[1]}" does not exist`, file, lineAt(m.index!), node.id); }
+      }
+      // @path imports (CLAUDE.md style)
+      for (const m of text.matchAll(/(^|[\s(])@((?:~[\\/]|\.{1,2}[\\/]|[\w-])[\w.\-\/\\]*\.[A-Za-z0-9]+)/gm)) {
+        const ref = m[2];
+        const abs = ref.startsWith('~') ? path.join(this.home, ref.slice(2)) : path.resolve(baseDir, ref);
+        const offset = m.index! + m[1].length;
+        if (isFile(abs)) { linkFile(abs, offset, '@' + ref); }
+        else if (node.kind === 'rule' && !inFence(offset)) { this.problem('warning', 'broken-import', `Imported file "@${ref}" does not exist`, file, lineAt(offset), node.id); }
+      }
+    }
+
+    // Plain relative paths that exist: references/guide.md, scripts/build.py, ./run.sh
+    for (const m of text.matchAll(/(?<![\w\/\\.$@{}-])((?:\.{1,2}[\\/])?[\w-]+(?:[\\/][\w.-]+)*\.[A-Za-z0-9]{1,5})(?![\w\/\\])/g)) {
+      const ref = m[1];
+      for (const dir of [baseDir, scope.kind === 'plugin' ? scope.dir : path.dirname(scope.dir)]) {
+        const abs = path.resolve(dir, ref);
+        if (isFile(abs)) { linkFile(abs, m.index!, ref); break; }
+      }
+    }
+
+    // /command and /plugin:command
+    for (const m of text.matchAll(/(^|[\s(`"'*>])\/([a-z0-9][\w-]*(?::[\w-]+)?)(?![\w\/.-])/gim)) {
+      const target = this.resolve('command', m[2], scope);
+      if (target && target.id !== node.id) {
+        this.addEdge(node.id, target.id, 'invokes', 'link', `/${m[2]}`, file, lineAt(m.index! + m[1].length));
+      }
+    }
+
+    // subagent_type: "name"
+    for (const m of text.matchAll(/subagent_type["'\s]*[:=]\s*["']([\w:.-]+)["']/g)) {
+      const target = this.resolve('agent', m[1], scope);
+      if (target) { this.addEdge(node.id, target.id, 'delegates', 'link', m[0], file, lineAt(m.index!)); }
+      else if (!BUILT_IN_AGENTS.has(m[1].toLowerCase())) {
+        this.problem('warning', 'unknown-agent', `Unknown agent "${m[1]}" in subagent_type`, file, lineAt(m.index!), node.id);
+      }
+    }
+
+    // mcp__server__tool
+    for (const m of text.matchAll(/mcp__[\w-]+?__[\w-]+/g)) {
+      const server = this.resolveMcp(m[0], scope);
+      if (server) { this.addEdge(node.id, server.id, 'uses-mcp', 'mention', m[0], file, lineAt(m.index!)); }
+    }
+
+    // Skill and agent names in plain text.
+    if (this.options.detectMentions ?? true) {
+      for (const p of this.getMentionPatterns()) {
+        p.re.lastIndex = 0;
+        for (const m of text.matchAll(p.re)) {
+          const lt = lineText(m.index!);
+          if (p.needsContext && !/\b(skills?|agents?|subagents?)\b/i.test(lt)) { continue; }
+          const target = this.resolve(p.kind, m[1], scope);
+          if (!target || target.id === node.id) { continue; }
+          this.addEdge(node.id, target.id, p.kind === 'skill' ? 'uses-skill' : 'delegates', 'mention', lt, file, lineAt(m.index!));
+          break; // one mention per target is enough
+        }
+      }
+    }
+  }
+
+  private getMentionPatterns(): { kind: 'skill' | 'agent'; name: string; re: RegExp; needsContext: boolean }[] {
+    if (this.mentionPatterns) { return this.mentionPatterns; }
+    const seen = new Set<string>();
+    const patterns: { kind: 'skill' | 'agent'; name: string; re: RegExp; needsContext: boolean }[] = [];
+    this.mentionPatterns = patterns;
+    for (const n of this.nodes.values()) {
+      if (n.kind !== 'skill' && n.kind !== 'agent') { continue; }
+      const k = `${n.kind}:${n.name.toLowerCase()}`;
+      if (seen.has(k) || n.name.length < 3) { continue; }
+      seen.add(k);
+      // Names without a separator ("review") are common words, so they need
+      // "skill" or "agent" on the same line to count.
+      const needsContext = !/[-_:]/.test(n.name);
+      const re = new RegExp(`(?<![\\w\\/.-])((?:[\\w-]+:)?${escapeRe(n.name)})(?![\\w-]|\\.\\w)`, needsContext ? 'g' : 'gi');
+      patterns.push({ kind: n.kind, name: n.name, re, needsContext });
+    }
+    return patterns;
+  }
+
+  private findOrphans(): void {
+    const incoming = new Set<string>();
+    for (const e of this.edges.values()) {
+      if (e.kind !== 'contains') { incoming.add(e.target); }
+    }
+    for (const n of this.nodes.values()) {
+      if ((n.kind === 'skill' || n.kind === 'agent') && !incoming.has(n.id)) {
+        const how = n.kind === 'skill' ? 'Claude can still load it on its own from its description' : 'Claude can still delegate to it on its own from its description';
+        this.problem('info', 'orphan', `No other component refers to this ${n.kind} (${how})`, n.file, 0, n.id);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ helpers
+
+  private kindOfEdgeTo(targetId: string): EdgeKind {
+    const t = this.nodes.get(targetId);
+    switch (t?.kind) {
+      case 'skill': return 'uses-skill';
+      case 'agent': return 'delegates';
+      case 'command': return 'invokes';
+      default: return 'references';
+    }
+  }
+
+  private addNode(n: GraphNode): GraphNode {
+    this.nodes.set(n.id, n);
+    return n;
+  }
+
+  private toolNode(name: string): GraphNode {
+    const id = `tool:${name}`;
+    return this.nodes.get(id) ?? this.addNode({ id, kind: 'tool', name, meta: {} });
+  }
+
+  private fileNode(file: string, scope: Scope): GraphNode {
+    const id = `file:${key(file)}`;
+    const existing = this.nodes.get(id);
+    if (existing) { return existing; }
+    const rel = path.relative(scope.kind === 'plugin' ? scope.dir : path.dirname(scope.dir), file).replace(/\\/g, '/');
+    return this.addNode({ id, kind: 'file', name: path.basename(file), scopeId: scope.id, file, line: 0, description: rel, meta: { relPath: rel } });
+  }
+
+  private addEdge(source: string, target: string, kind: EdgeKind, confidence: Confidence, evidence?: string, file?: string, line?: number): void {
+    if (source === target) { return; }
+    const id = `${source}|${kind}|${target}`;
+    const existing = this.edges.get(id);
+    if (existing && CONFIDENCE_RANK[existing.confidence] >= CONFIDENCE_RANK[confidence]) { return; }
+    this.edges.set(id, { id, source, target, kind, confidence, evidence, file, line });
+  }
+
+  private problem(severity: Severity, code: string, message: string, file?: string, line?: number, nodeId?: string): void {
+    this.problems.push({ severity, code, message, file, line, nodeId });
+  }
+}
+
+// -------------------------------------------------------------------- fs utils
+
+function key(p: string): string {
+  const r = path.resolve(p);
+  return process.platform === 'win32' ? r.toLowerCase() : r;
+}
+
+function stat(p: string): fs.Stats | undefined {
+  try { return fs.statSync(p); } catch { return undefined; }
+}
+function exists(p: string): boolean { return stat(p) !== undefined; }
+function isFile(p: string): boolean { return stat(p)?.isFile() ?? false; }
+function isDir(p: string): boolean { return stat(p)?.isDirectory() ?? false; }
+
+function readText(p: string): string | undefined {
+  try { return fs.readFileSync(p, 'utf8'); } catch { return undefined; }
+}
+
+function parseJson(text: string): Record<string, unknown> | undefined {
+  try {
+    const v: unknown = JSON.parse(text);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
+  } catch { return undefined; }
+}
+
+function findSkillFile(dir: string): string | undefined {
+  try {
+    const f = fs.readdirSync(dir).find(n => n.toLowerCase() === 'skill.md');
+    return f ? path.join(dir, f) : undefined;
+  } catch { return undefined; }
+}
+
+function listMarkdown(dir: string): string[] {
+  const out: string[] = [];
+  const visit = (d: string, depth: number) => {
+    if (depth > 4) { return; }
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) { visit(p, depth + 1); }
+      else if (e.isFile() && e.name.toLowerCase().endsWith('.md')) { out.push(p); }
+    }
+  };
+  visit(dir, 0);
+  return out;
+}
+
+function looksLikeAgent(file: string): boolean {
+  const text = readText(file);
+  if (!text) { return false; }
+  const fm = parseMarkdown(text).data;
+  return typeof fm.name === 'string' && typeof fm.description === 'string';
+}
+
+function hasFrontmatter(file: string): boolean {
+  const text = readText(file);
+  return !!text && parseMarkdown(text).rawFrontmatter.length > 0;
+}
+
+/** Returns a test for whether an offset is inside a ``` or ~~~ code block. */
+function fenceTester(text: string): (offset: number) => boolean {
+  const ranges: [number, number][] = [];
+  const re = /^[ \t]*(```|~~~)/gm;
+  let open: number | undefined;
+  for (const m of text.matchAll(re)) {
+    if (open === undefined) { open = m.index!; }
+    else { ranges.push([open, m.index!]); open = undefined; }
+  }
+  if (open !== undefined) { ranges.push([open, text.length]); }
+  return (offset: number) => ranges.some(([a, b]) => offset >= a && offset <= b);
+}
+
+function splitPaths(v: unknown): string[] {
+  if (typeof v === 'string') { return [v]; }
+  if (Array.isArray(v)) { return v.filter((x): x is string => typeof x === 'string'); }
+  return [];
+}
+
+function lineOf(text: string, needle: string): number {
+  const i = text.indexOf(needle);
+  if (i < 0) { return 0; }
+  let n = 0;
+  for (let j = 0; j < i; j++) { if (text.charCodeAt(j) === 10) { n++; } }
+  return n;
+}
+
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}

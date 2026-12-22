@@ -1,1 +1,90 @@
-# skills-graph
+# PluginMap
+
+See how the pieces of a Claude Code plugin connect: skills, agents, slash commands, hooks, MCP servers, `CLAUDE.md` rules and the files they point to.
+
+PluginMap scans your workspace, works out who refers to whom, and draws it in six views. It refreshes as you edit, and reports broken references in the Problems panel.
+
+## Views
+
+| View | Best for |
+|---|---|
+| **Network** | The overall shape: clusters and hubs |
+| **Hierarchy** | A top-down tree starting from each plugin |
+| **Lanes** | One column per kind (commands → agents → skills → …) |
+| **Clusters** | Each plugin drawn as a box around its components |
+| **Radial** | The most connected components in the middle |
+| **Matrix** | A grid of who refers to whom; click a cell to jump to the line |
+
+Click a node to see its details, what it uses and what uses it. Double-click to open the file. "Neighbours only" hides everything more than *n* steps away. You can also save a PNG or open the graph as a Mermaid diagram.
+
+The **PluginMap** sidebar lists every plugin's components, each with *Uses* and *Used by* lists.
+
+## Interactive report in your browser
+
+Right-click any folder in the Explorer and choose **Open Interactive Report in Browser**. PluginMap starts a private server on `127.0.0.1` and opens a larger report built with [Apache ECharts](https://echarts.apache.org) and [3d-force-graph](https://github.com/vasturiano/3d-force-graph):
+
+| Tab | |
+|---|---|
+| **Overview** | Counts, a breakdown by kind, connections by type, the most connected components and all problems |
+| **Network** | Force-directed graph; the legend hides kinds |
+| **Circle** | Components grouped by kind around a circle |
+| **Flow** | A Sankey diagram from rules and commands → agents → skills → servers, tools and files |
+| **Sunburst** | Plugin → kind → component, sized by how connected each one is |
+| **3D** | A rotating 3D graph with particles showing each connection's direction |
+| **Connections** | A sortable, searchable table with the evidence and the line it came from |
+
+The report updates while you edit, and **Open in VS Code** jumps to the file. The server only answers on 127.0.0.1, and only to URLs that carry a random token. It will only open files that are part of the graph. Stop it with **PluginMap: Stop Report Server**.
+
+**Export Interactive Report as HTML File** (also in the folder's right-click menu) saves the same report as one self-contained file you can share. It works offline, and its links open files with a `vscode://` link.
+
+## What it finds
+
+| Where | Connection |
+|---|---|
+| Agent frontmatter `skills:` | agent → skill (declared) |
+| `tools:` / `allowed-tools:` | → built-in tool or MCP server (declared) |
+| `agent:` frontmatter | → agent (declared) |
+| Hook `matcher` | hook → tool or MCP server (declared) |
+| `subagent_type: "name"` | → agent (link) |
+| `/command` and `/plugin:command` | → command (link) |
+| `[text](path)`, `@path` imports, `${CLAUDE_PLUGIN_ROOT}/…`, relative paths that exist | → file, script or component (link) |
+| `mcp__server__tool` in text | → MCP server (mention) |
+| A skill or agent's name in plain text | → skill or agent (mention) |
+
+Lines are **solid** when declared, **dashed** for explicit links and **dotted** for names mentioned in text. Mentions are a best guess: one-word names such as `review` only count when the same line also says "skill" or "agent".
+
+### Problems it reports
+
+- Unknown skills, agents or MCP servers in frontmatter
+- Broken links, `@imports` and `${CLAUDE_PLUGIN_ROOT}` paths
+- Invalid YAML frontmatter or JSON config
+- Skills and agents without a `description`, and skill names that differ from their folder
+- Skills and agents nothing refers to (as information, since Claude can still pick them on its own)
+
+## Where it looks
+
+- Plugins: any folder with `.claude-plugin/plugin.json`, including custom `skills`, `agents`, `commands`, `hooks` and `mcpServers` paths in the manifest
+- Project config: `.claude/` (skills, agents, commands, rules, `settings.json` hooks) plus `CLAUDE.md` and `.mcp.json`
+- Loose `SKILL.md` files and `agents/` folders
+- Optionally your personal `~/.claude` (setting `pluginmap.includeUserConfig`)
+
+## Settings
+
+| Setting | Default | |
+|---|---|---|
+| `pluginmap.includeUserConfig` | `false` | Also scan `~/.claude` |
+| `pluginmap.detectMentions` | `true` | Find names mentioned in plain text |
+| `pluginmap.reportOrphans` | `true` | Report unreferenced skills and agents |
+| `pluginmap.maxDepth` | `8` | How deep to search for plugins |
+| `pluginmap.ignoreFolders` | `node_modules`, `.git`, … | Folders to skip |
+
+## Development
+
+```sh
+npm install
+npm test          # compiles and runs the scanner tests
+```
+
+Press **F5** in VS Code to start a development window with the demo plugin in `test/fixtures` open.
+
+`npm run package` builds a `.vsix` you can install with *Extensions: Install from VSIX…*.
