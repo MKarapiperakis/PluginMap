@@ -1,4 +1,4 @@
-/* global echarts, ForceGraph3D */
+/* global echarts, ForceGraph3D, mermaid */
 (function () {
   'use strict';
 
@@ -32,6 +32,8 @@
     membership: false,
     selected: null,
     sort: { col: 'from', dir: 1 },
+    /** The Explore tab: the chosen component, how far to follow it, and earlier choices. */
+    explore: { id: null, dir: 'both', depth: 1, query: '', back: [] },
   };
 
   /** @type {{mode: string, root: string, uriScheme: string, graph: any} | null} */
@@ -129,6 +131,8 @@
       inDegree.set(e.target, (inDegree.get(e.target) || 0) + 1);
     }
     if (state.selected && !byId.has(state.selected)) { state.selected = null; }
+    if (!byId.has(state.explore.id)) { state.explore.id = null; }
+    state.explore.back = state.explore.back.filter(id => byId.has(id));
     $('root').textContent = d.root;
     $('root').title = d.root;
     document.title = `PluginMap · ${d.root.split(/[\\/]/).filter(Boolean).pop() || d.root}`;
@@ -212,7 +216,7 @@
       view.append(h('p', { class: 'empty' }, 'No Claude plugins, skills, agents or commands were found in this folder.'));
       return;
     }
-    const renderers = { overview: renderOverview, network: renderNetwork, circle: renderCircle, flow: renderFlow, sunburst: renderSunburst, space: render3D, table: renderTable };
+    const renderers = { overview: renderOverview, explore: renderExplore, network: renderNetwork, circle: renderCircle, flow: renderFlow, sunburst: renderSunburst, space: render3D, table: renderTable };
     current = (renderers[state.tab] || renderOverview)(view) || null;
   }
 
@@ -316,6 +320,197 @@
     });
 
     return { dispose() { charts.forEach(c => c.dispose()); } };
+  }
+
+  // ------------------------------------------------------------------ explore
+
+  /** More connections than this make an unreadable diagram. */
+  const MAX_EXPLORE_EDGES = 300;
+
+  /**
+   * The chosen component and what it reaches. Outgoing and incoming
+   * connections are followed separately, so "uses" never turns back into the
+   * other users of something it reached.
+   */
+  function neighbourhood(id, dir, depth) {
+    const { edges } = visible();
+    const nodes = new Set([id]);
+    const found = new Set();
+    const walk = (from, to) => {
+      const seen = new Set([id]);
+      let frontier = new Set([id]);
+      for (let step = 0; step < depth && frontier.size; step++) {
+        const next = new Set();
+        for (const e of edges) {
+          if (!frontier.has(e[from])) { continue; }
+          found.add(e);
+          nodes.add(e[to]);
+          if (!seen.has(e[to])) { seen.add(e[to]); next.add(e[to]); }
+        }
+        frontier = next;
+      }
+    };
+    if (dir !== 'in') { walk('source', 'target'); }
+    if (dir !== 'out') { walk('target', 'source'); }
+    return { nodes: [...nodes].map(n => byId.get(n)), edges: edges.filter(e => found.has(e)) };
+  }
+
+  /** Mermaid source for a neighbourhood. Node n0 is always the chosen component. */
+  function exploreSource({ nodes, edges }) {
+    const text = s => '"' + s.replace(/[#"<>&`\\]/g, c => `#${c.charCodeAt(0)};`) + '"';
+    const shapes = {
+      skill: ['(', ')'], agent: ['([', '])'], command: ['[/', '/]'], hook: ['{{', '}}'], mcp: ['[(', ')]'],
+    };
+    const ids = new Map(nodes.map((n, i) => [n.id, 'n' + i]));
+    const lines = ['flowchart LR'];
+    for (const n of nodes) {
+      const [open, close] = shapes[n.kind] || ['[', ']'];
+      lines.push(`  ${ids.get(n.id)}${open}${text(n.name)}${close}`);
+    }
+    for (const e of edges) {
+      lines.push(`  ${ids.get(e.source)} ${e.confidence === 'declared' ? '-->' : '-.->'}|${e.kind}| ${ids.get(e.target)}`);
+    }
+    edges.forEach((e, i) => {
+      const dash = { link: ',stroke-dasharray:7 4', mention: ',stroke-dasharray:2 5' }[e.confidence] || '';
+      lines.push(`  linkStyle ${i} stroke:${EDGE_COLORS[e.kind] || '#888888'},stroke-width:2px${dash}`);
+    });
+    for (const k of new Set(nodes.map(n => n.kind))) {
+      lines.push(`  classDef ${k} fill:${kindOf(k).color}22,stroke:${kindOf(k).color},stroke-width:1.5px`);
+      lines.push(`  class ${nodes.filter(n => n.kind === k).map(n => ids.get(n.id)).join(',')} ${k}`);
+    }
+    lines.push(`  style n0 fill:${kindOf(nodes[0].kind).color}55,stroke-width:4px`);
+    return lines.join('\n');
+  }
+
+  function renderExplore(view) {
+    const x = state.explore;
+    // Arriving with a component already open in the details panel: start there.
+    if (!x.id && state.selected) { x.id = state.selected; }
+    let disposed = false;
+    let run = 0;
+    let source = '';
+
+    const list = h('div', { class: 'picklist' });
+    const filter = h('input', {
+      type: 'search', placeholder: 'Find a skill, agent, command…', 'aria-label': 'Find a component to explore',
+      oninput: () => { x.query = filter.value; drawList(); },
+      onkeydown: e => {
+        if (e.key !== 'Enter') { return; }
+        const first = list.querySelector('button');
+        if (first) { first.click(); }
+      },
+    });
+    filter.value = x.query;
+    const bar = h('div', { class: 'explorebar' });
+    const canvas = h('div', { class: 'diagram' });
+    view.append(h('div', { class: 'explore' },
+      h('div', { class: 'picker' }, filter, list),
+      h('section', { class: 'stage' }, bar, canvas)));
+
+    function go(id) {
+      if (id === x.id) { return; }
+      if (x.id) { x.back.push(x.id); }
+      x.id = id;
+      if (state.selected) { select(id); }
+      drawList();
+      void draw();
+    }
+
+    function drawList() {
+      const q = x.query.trim().toLowerCase();
+      const nodes = visible().nodes.filter(n => n.name.toLowerCase().includes(q));
+      list.replaceChildren(...KIND_ORDER.filter(k => nodes.some(n => n.kind === k)).map(k => h('div', {},
+        h('h3', {}, KINDS[k].label),
+        nodes.filter(n => n.kind === k).sort((a, b) => a.name.localeCompare(b.name)).map(n =>
+          h('button', { class: 'pick', 'aria-current': n.id === x.id ? 'true' : undefined, title: relPath(n.file) || n.name, onclick: () => go(n.id) },
+            dot(k), h('span', { class: 't' }, n.name), h('span', { class: 'count' }, degree.get(n.id) || 0))))));
+      if (!nodes.length) { list.append(h('p', { class: 'muted' }, 'Nothing matches. Kinds that are switched off above are not listed.')); }
+    }
+
+    function choices(label, key, options) {
+      return h('div', { class: 'seg', role: 'group', 'aria-label': label }, options.map(([value, text]) =>
+        h('button', { 'aria-pressed': String(x[key] === value), onclick: () => { x[key] = value; void draw(); } }, text)));
+    }
+
+    function drawBar(n, sub) {
+      bar.replaceChildren(
+        h('button', { class: 'ghost', disabled: !x.back.length, title: 'Previous component', 'aria-label': 'Previous component', onclick: () => {
+          x.id = x.back.pop();
+          if (state.selected) { select(x.id); }
+          drawList();
+          void draw();
+        } }, '←'),
+        h('strong', { class: 'linkish' }, dot(n.kind), h('span', { class: 't' }, n.name)),
+        choices('Direction', 'dir', [['both', 'Both'], ['out', 'Uses'], ['in', 'Used by']]),
+        choices('Steps', 'depth', [[1, '1 step'], [2, '2 steps'], [3, '3 steps'], [Infinity, 'All']]),
+        h('span', { class: 'muted' }, `${sub.edges.length} connection${sub.edges.length === 1 ? '' : 's'}`),
+        h('span', { class: 'grow' }),
+        h('button', { class: 'ghost', onclick: () => select(n.id) }, 'Details'),
+        h('button', { class: 'ghost', title: 'Copy the diagram as Mermaid text, for a README or pull request', onclick: async () => {
+          try { await navigator.clipboard.writeText(source); toast('Mermaid text copied'); } catch { toast('The browser did not allow copying'); }
+        } }, 'Copy Mermaid'));
+    }
+
+    async function draw() {
+      const mine = ++run;
+      const n = byId.get(x.id);
+      const message = s => canvas.replaceChildren(h('p', { class: 'empty' }, s));
+      if (!n) {
+        bar.replaceChildren();
+        message('Choose a component on the left to see only its connections.');
+        return;
+      }
+      const sub = neighbourhood(n.id, x.dir, x.depth);
+      source = exploreSource(sub);
+      drawBar(n, sub);
+      if (sub.edges.length > MAX_EXPLORE_EDGES) {
+        message(`${sub.edges.length} connections are too many for one diagram. Choose fewer steps or one direction.`);
+        return;
+      }
+      if (typeof mermaid === 'undefined') { message('The diagram library could not load.'); return; }
+      let svg;
+      try {
+        mermaid.initialize({
+          startOnLoad: false, securityLevel: 'strict', theme: isDark() ? 'dark' : 'default',
+          fontFamily: 'system-ui, -apple-system, Segoe UI, sans-serif',
+          maxEdges: MAX_EXPLORE_EDGES, maxTextSize: 1e6, flowchart: { useMaxWidth: false },
+        });
+        ({ svg } = await mermaid.render('explore-' + mine, source));
+      } catch (e) {
+        console.error(e);
+        if (!disposed && mine === run) { message('This diagram could not be drawn.'); }
+        return;
+      }
+      // Another choice was made while this one was being drawn.
+      if (disposed || mine !== run) { return; }
+      canvas.innerHTML = svg;
+      const el = canvas.querySelector('svg');
+      // Shrink wide diagrams to fit, but keep the text readable and scroll instead.
+      const width = el.viewBox.baseVal.width;
+      el.removeAttribute('height');
+      el.style.width = width + 'px';
+      el.style.maxWidth = `max(100%, ${Math.round(width * 0.7)}px)`;
+      canvas.querySelectorAll('g.node').forEach(g => {
+        const m = /flowchart-n(\d+)-/.exec(g.id);
+        const node = m && sub.nodes[Number(m[1])];
+        if (node === n) { g.scrollIntoView({ block: 'center', inline: 'center' }); }
+        if (!node || node === n) { return; }
+        g.classList.add('jump');
+        g.setAttribute('tabindex', '0');
+        g.setAttribute('role', 'button');
+        g.setAttribute('aria-label', `Explore ${node.name}`);
+        g.addEventListener('click', () => go(node.id));
+        g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(node.id); } });
+      });
+      if (!sub.edges.length) {
+        const which = { both: 'No connections', out: 'It uses nothing', in: 'Nothing uses it' }[x.dir];
+        canvas.append(h('p', { class: 'muted' }, which + ' with the current filters.'));
+      }
+    }
+
+    drawList();
+    void draw();
+    return { dispose() { disposed = true; }, focus: go };
   }
 
   // ------------------------------------------------------ network and circle
@@ -652,7 +847,8 @@
     const hit = data.graph.nodes.find(n => n.name.toLowerCase() === q) || data.graph.nodes.find(n => n.name.toLowerCase().includes(q));
     if (!hit) { toast('No component matches'); return; }
     if (state.kinds[hit.kind] === false) { state.kinds[hit.kind] = true; buildKindChips(); render(); }
-    select(hit.id);
+    // Explore shows the hit itself, so the panel need not cover the diagram.
+    if (state.tab !== 'explore') { select(hit.id); }
     if (current && current.focus) { current.focus(hit.id); }
   });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') { select(null); } });

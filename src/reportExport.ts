@@ -7,6 +7,7 @@ const TAGS = {
   css: '<link rel="stylesheet" href="report.css">',
   echarts: '<script src="lib/echarts.min.js"></script>',
   force3d: '<script src="lib/3d-force-graph.min.js"></script>',
+  mermaid: '<script src="lib/mermaid.tiny.js"></script>',
   app: '<script src="report.js"></script>',
 };
 
@@ -28,6 +29,7 @@ export function buildStandaloneReport(extensionPath: string, graph: Graph, root:
   html = html.replace(TAGS.css, () => `<style>${read('media', 'report', 'report.css')}</style>`);
   html = html.replace(TAGS.echarts, () => script(read('node_modules', 'echarts', 'dist', 'echarts.min.js')));
   html = html.replace(TAGS.force3d, () => script(read('node_modules', '3d-force-graph', 'dist', '3d-force-graph.min.js')));
+  html = html.replace(TAGS.mermaid, () => script(read('node_modules', '@mermaid-js', 'tiny', 'dist', 'mermaid.tiny.js')));
   html = html.replace(TAGS.app, () => `<script>window.PLUGINMAP_DATA = ${json};</script>\n` + script(read('media', 'report', 'report.js')));
   return html;
 }

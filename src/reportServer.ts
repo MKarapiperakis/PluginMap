@@ -14,6 +14,7 @@ const ASSETS: Record<string, { file: string[]; type: string }> = {
   'report.css': { file: ['media', 'report', 'report.css'], type: 'text/css; charset=utf-8' },
   'lib/echarts.min.js': { file: ['node_modules', 'echarts', 'dist', 'echarts.min.js'], type: 'text/javascript; charset=utf-8' },
   'lib/3d-force-graph.min.js': { file: ['node_modules', '3d-force-graph', 'dist', '3d-force-graph.min.js'], type: 'text/javascript; charset=utf-8' },
+  'lib/mermaid.tiny.js': { file: ['node_modules', '@mermaid-js', 'tiny', 'dist', 'mermaid.tiny.js'], type: 'text/javascript; charset=utf-8' },
 };
 
 const CSP = [

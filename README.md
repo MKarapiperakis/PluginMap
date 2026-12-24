@@ -21,11 +21,12 @@ The **PluginMap** sidebar lists every plugin's components, each with *Uses* and 
 
 ## Interactive report in your browser
 
-Right-click any folder in the Explorer and choose **Open Interactive Report in Browser**. PluginMap starts a private server on `127.0.0.1` and opens a larger report built with [Apache ECharts](https://echarts.apache.org) and [3d-force-graph](https://github.com/vasturiano/3d-force-graph):
+Right-click any folder in the Explorer and choose **Open Interactive Report in Browser**. PluginMap starts a private server on `127.0.0.1` and opens a larger report built with [Apache ECharts](https://echarts.apache.org), [3d-force-graph](https://github.com/vasturiano/3d-force-graph) and [Mermaid](https://mermaid.js.org):
 
 | Tab | |
 |---|---|
 | **Overview** | Counts, a breakdown by kind, connections by type, the most connected components and all problems |
+| **Explore** | Pick one component and see only its connections as a Mermaid diagram. Choose the direction and how many steps to follow, click a box to continue from there, or copy the Mermaid text |
 | **Network** | Force-directed graph; the legend hides kinds |
 | **Circle** | Components grouped by kind around a circle |
 | **Flow** | A Sankey diagram from rules and commands → agents → skills → servers, tools and files |

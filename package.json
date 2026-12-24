@@ -207,6 +207,7 @@
     "package": "vsce package"
   },
   "dependencies": {
+    "@mermaid-js/tiny": "12.4.1",
     "3d-force-graph": "^1.81.6",
     "cytoscape": "^3.30.0",
     "echarts": "^6.1.0",
