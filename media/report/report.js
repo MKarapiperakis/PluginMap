@@ -370,7 +370,8 @@
     const fg = cssVar('--fg');
     c.chart.setOption({
       ...base(),
-      tooltip: { confine: true, formatter: graphTooltip(nodes) },
+      // In the network the box would cover the graph; a click shows the same details.
+      tooltip: { show: circular, confine: true, formatter: graphTooltip(nodes) },
       legend: [{ data: gd.categories.map(x => x.name), top: 10, textStyle: { color: fg } }],
       animationDurationUpdate: 500,
       series: [{
