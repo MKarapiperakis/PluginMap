@@ -6,6 +6,10 @@
 - Scanner: no more false or repeated "does not exist" warnings for plugin paths, ordinary docs are not listed as commands, an unknown `plugin:` prefix no longer matches another plugin, and invalid `settings.json` is reported.
 - Graph and report: fixed stray "null" and "[object HTMLElement]" text in the details panel, and the "Declared" filter no longer hides plugin membership.
 - Double-click opens files in "Neighbours only" mode, images and other binary files can be opened, and the graph refreshes when any linked file or folder is added or removed.
+- Scanner: hook paths such as `"$CLAUDE_PROJECT_DIR"/x.sh`, `/name` before a full stop and `@.claude/…` imports are found, and MCP tools link to the plugin they name.
+- Scanner: commands in subfolders are named `folder:command`, as in Claude Code, and loose files belong to the nearest project.
+- Scanner: no more false warnings for `@example.com`, package names and links in inline code. Empty frontmatter and a byte order mark in `plugin.json` are accepted.
+- Report: hovering in the Network tab no longer opens a text box, reports opened together share one server, and the page catches up after losing its connection.
 
 ## 0.1.0
 

@@ -10,22 +10,23 @@ export interface ParsedMarkdown {
   error?: string;
 }
 
-const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)??---[ \t]*(?:\r?\n|$)/;
 
 export function parseMarkdown(text: string): ParsedMarkdown {
   const m = FRONTMATTER.exec(text);
   if (!m) {
     return { data: {}, rawFrontmatter: '', body: text, bodyStartLine: 0 };
   }
+  const raw = m[1] ?? ''; // nothing between the --- lines
   const body = text.slice(m[0].length);
   const bodyStartLine = countNewlines(m[0]);
   try {
-    const parsed: unknown = parse(m[1]);
+    const parsed: unknown = parse(raw);
     const data = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
-    return { data, rawFrontmatter: m[1], body, bodyStartLine };
+    return { data, rawFrontmatter: raw, body, bodyStartLine };
   } catch (e) {
     const message = e instanceof Error ? e.message.split('\n')[0] : String(e);
-    return { data: {}, rawFrontmatter: m[1], body, bodyStartLine, error: message };
+    return { data: {}, rawFrontmatter: raw, body, bodyStartLine, error: message };
   }
 }
 

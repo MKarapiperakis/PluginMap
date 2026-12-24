@@ -96,11 +96,19 @@
       return;
     }
     const events = new EventSource('events');
-    events.onopen = () => { $('live').hidden = false; };
+    // Changes made while the page was not connected send no event, so check on every (re)connect.
+    events.onopen = () => { $('live').hidden = false; void update(); };
     events.onerror = () => { $('live').hidden = true; };
-    events.addEventListener('graph', async () => {
-      try { setData(await fetchGraph()); toast('Updated from VS Code'); } catch { /* try again on the next change */ }
-    });
+    events.addEventListener('graph', update);
+  }
+
+  async function update() {
+    try {
+      const d = await fetchGraph();
+      if (data && d.graph.generatedAt === data.graph.generatedAt) { return; }
+      setData(d);
+      toast('Updated from VS Code');
+    } catch { /* try again on the next change */ }
   }
 
   async function fetchGraph() {

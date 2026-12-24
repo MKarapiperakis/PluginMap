@@ -126,14 +126,16 @@ class GraphBuilder {
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
 
     const manifest = path.join(dir, '.claude-plugin', 'plugin.json');
-    if (isFile(manifest) && !this.claimed.has(key(dir))) {
+    const isPlugin = isFile(manifest) && !this.claimed.has(key(dir));
+    if (isPlugin) {
       ctx = this.addPluginScope(dir, manifest);
     }
     const dotClaude = path.join(dir, '.claude');
     if (isDir(dotClaude) && !this.claimed.has(key(dotClaude))) {
       const isHome = key(dir) === key(this.home);
       const s = this.addProjectScope(dotClaude, dir, isHome ? 'user' : 'project');
-      if (!ctx || ctx.kind === 'folder') { ctx = s; }
+      // Loose files below belong to the nearest project. A plugin in this same folder comes first.
+      if (!isPlugin) { ctx = s; }
     }
 
     // Loose files that no plugin or .claude folder claimed.
@@ -199,7 +201,7 @@ class GraphBuilder {
     const text = readText(manifestFile) ?? '';
     let manifest: Record<string, unknown> = {};
     try {
-      const parsed: unknown = JSON.parse(text);
+      const parsed: unknown = JSON.parse(stripBom(text));
       if (parsed && typeof parsed === 'object') { manifest = parsed as Record<string, unknown>; }
     } catch (e) {
       this.problem('error', 'invalid-json', `plugin.json is not valid JSON: ${errMsg(e)}`, manifestFile, 0);
@@ -293,14 +295,21 @@ class GraphBuilder {
     if (!node) { return; }
     const declared = node.meta.declaredName;
     if (typeof declared === 'string' && declared !== path.basename(skillDir)) {
-      this.problem('warning', 'name-mismatch', `Skill name "${declared}" does not match its folder "${path.basename(skillDir)}"`, file, 1, node.id);
+      const { parsed } = this.md[this.md.length - 1]; // just added by addMarkdown
+      this.problem('warning', 'name-mismatch', `Skill name "${declared}" does not match its folder "${path.basename(skillDir)}"`, file, frontmatterKeyLine(parsed, 'name'), node.id);
     }
   }
 
   /** target is a folder, or a single .md file named in a manifest. */
   private collectMarkdown(scope: Scope, kind: 'agent' | 'command', target: string): void {
     const files = target.toLowerCase().endsWith('.md') && isFile(target) ? [target] : listMarkdown(target);
-    for (const f of files) { this.addMarkdown(scope, kind, f); }
+    for (const f of files) {
+      // Claude Code names commands/front/test.md "front:test".
+      const name = kind === 'command' && f !== target
+        ? path.relative(target, f).replace(/\.md$/i, '').replace(/[\\/]/g, ':')
+        : undefined;
+      this.addMarkdown(scope, kind, f, name);
+    }
   }
 
   private addMarkdown(scope: Scope, kind: NodeKind, file: string, fallbackName?: string): GraphNode | undefined {
@@ -319,7 +328,7 @@ class GraphBuilder {
     let name: string;
     if (kind === 'skill' || kind === 'rule') { name = kind === 'skill' ? (declaredName ?? fallbackName ?? fileName) : (fallbackName ?? fileName); }
     else if (kind === 'agent') { name = declaredName ?? fileName; }
-    else { name = fileName; }
+    else { name = fallbackName ?? fileName; }
 
     let id = `${kind}:${scope.id}:${name}`;
     if (this.nodes.has(id)) {
@@ -463,21 +472,22 @@ class GraphBuilder {
   }
 
   /**
-   * Finds a component by name, preferring the same scope. Accepts "plugin:name",
-   * and "folder:name" for commands in a subfolder. An unknown prefix is no match.
+   * Finds a component by name, preferring the same scope. Also accepts
+   * "plugin:name". An unknown prefix is no match.
    */
   private resolve(kind: NodeKind, ref: string, from: Scope): GraphNode | undefined {
-    let name = ref.trim().replace(/^["'`]|["'`]$/g, '');
-    let scopeName: string | undefined;
+    const name = ref.trim().replace(/^["'`]|["'`]$/g, '');
+    const named = (s: string) => this.index.get(`${kind}:${s.toLowerCase()}`) ?? [];
+    // The full name first: commands in subfolders have a colon in their own name.
+    const exact = named(name);
+    if (exact.length) { return exact.find(n => n.scopeId === from.id) ?? exact[0]; }
     const colon = name.indexOf(':');
-    if (colon > 0) { scopeName = name.slice(0, colon); name = name.slice(colon + 1); }
-    const candidates = this.index.get(`${kind}:${name.toLowerCase()}`) ?? [];
-    if (candidates.length === 0) { return undefined; }
-    if (scopeName) {
-      return candidates.find(n => this.scopeById.get(n.scopeId ?? '')?.name === scopeName)
-        ?? (kind === 'command' ? candidates.find(n => n.file && path.basename(path.dirname(n.file)) === scopeName) : undefined);
-    }
-    return candidates.find(n => n.scopeId === from.id) ?? candidates[0];
+    if (colon <= 0) { return undefined; }
+    return named(name.slice(colon + 1)).find(n => this.scopeName(n) === name.slice(0, colon));
+  }
+
+  private scopeName(n: GraphNode): string | undefined {
+    return this.scopeById.get(n.scopeId ?? '')?.name;
   }
 
   /** mcp__server__tool, including plugin servers named mcp__plugin_<plugin>_<server>__tool. */
@@ -487,11 +497,10 @@ class GraphBuilder {
     const server = m[1];
     const direct = this.resolve('mcp', server, from);
     if (direct) { return direct; }
-    const pm = /^plugin_(.+)$/.exec(server);
-    if (pm) {
-      for (const n of this.nodes.values()) {
-        if (n.kind === 'mcp' && pm[1].endsWith('_' + n.name)) { return n; }
-      }
+    // Tool names only keep letters, digits, "_" and "-".
+    const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+    for (const n of this.nodes.values()) {
+      if (n.kind === 'mcp' && norm(server) === norm(`plugin_${this.scopeName(n)}_${n.name}`)) { return n; }
     }
     return undefined;
   }
@@ -559,6 +568,8 @@ class GraphBuilder {
       return text.slice(start, end < 0 ? undefined : end).trim().slice(0, 160);
     };
     const inFence = fenceTester(text);
+    const inInlineCode = inlineCodeTester(text);
+    const inCode = (offset: number) => inFence(offset) || inInlineCode(offset);
     const seenPaths = new Set<string>();
     const linkFile = (target: string, offset: number, raw: string) => {
       const k = key(target);
@@ -570,19 +581,19 @@ class GraphBuilder {
       this.addEdge(node.id, targetId, edgeKind, 'link', raw, file, lineAt(offset));
     };
 
-    // ${CLAUDE_PLUGIN_ROOT}/path
-    for (const m of text.matchAll(/\$\{?CLAUDE_PLUGIN_ROOT\}?[\\/]([\w.\-\/\\]+)/g)) {
+    // ${CLAUDE_PLUGIN_ROOT}/path. Shell commands may quote just the variable: "$VAR"/path
+    for (const m of text.matchAll(/\$\{?CLAUDE_PLUGIN_ROOT\}?["']?[\\/]([\w.\-\/\\]+)/g)) {
       const root = scope.kind === 'plugin' ? scope.dir : baseDir;
-      const raw = m[0].replace(/\.+$/, ''); // a final dot ends the sentence, not the path
+      const raw = m[0].replace(/["']/g, '').replace(/\.+$/, ''); // a final dot ends the sentence, not the path
       const target = path.resolve(root, m[1].replace(/\.+$/, ''));
       if (isFile(target)) { linkFile(target, m.index!, raw); }
       else if (!exists(target) && !inFence(m.index!)) { this.problem('warning', 'broken-path', `"${raw}" does not exist`, file, lineAt(m.index!), node.id); }
     }
     // $CLAUDE_PROJECT_DIR/path
-    for (const m of text.matchAll(/\$\{?CLAUDE_PROJECT_DIR\}?[\\/]([\w.\-\/\\]+)/g)) {
+    for (const m of text.matchAll(/\$\{?CLAUDE_PROJECT_DIR\}?["']?[\\/]([\w.\-\/\\]+)/g)) {
       const projectDir = scope.kind === 'project' ? path.dirname(scope.dir) : baseDir;
       const target = path.resolve(projectDir, m[1].replace(/\.+$/, ''));
-      if (isFile(target)) { linkFile(target, m.index!, m[0].replace(/\.+$/, '')); }
+      if (isFile(target)) { linkFile(target, m.index!, m[0].replace(/["']/g, '').replace(/\.+$/, '')); }
     }
 
     if (isMarkdown) {
@@ -595,15 +606,17 @@ class GraphBuilder {
         if (!target) { continue; }
         const abs = path.resolve(baseDir, target);
         if (exists(abs)) { if (isFile(abs)) { linkFile(abs, m.index!, m[0]); } }
-        else if (!inFence(m.index!)) { this.problem('warning', 'broken-link',`Link target "${m[1]}" does not exist`, file, lineAt(m.index!), node.id); }
+        else if (!inCode(m.index!)) { this.problem('warning', 'broken-link', `Link target "${m[1]}" does not exist`, file, lineAt(m.index!), node.id); }
       }
-      // @path imports (CLAUDE.md style)
-      for (const m of text.matchAll(/(^|[\s(])@((?:~[\\/]|\.{1,2}[\\/]|[\w-])[\w.\-\/\\]*\.[A-Za-z0-9]+)/gm)) {
+      // @path imports (CLAUDE.md style). "@example.com" and "@types/node.js" look
+      // the same, so only report a missing file when it is clearly meant as one.
+      const meantAsFile = (ref: string) => /^[.~]/.test(ref) || /\.(md|mdx|markdown|txt|json|ya?ml|toml)$/i.test(ref);
+      for (const m of text.matchAll(/(^|[\s(])@((?:~[\\/]|\.{1,2}[\\/]|\.?[\w-])[\w.\-\/\\]*\.[A-Za-z0-9]+)/gm)) {
         const ref = m[2];
         const abs = ref.startsWith('~') ? path.join(this.home, ref.slice(2)) : path.resolve(baseDir, ref);
         const offset = m.index! + m[1].length;
         if (isFile(abs)) { linkFile(abs, offset, '@' + ref); }
-        else if (node.kind === 'rule' && !inFence(offset)) { this.problem('warning', 'broken-import', `Imported file "@${ref}" does not exist`, file, lineAt(offset), node.id); }
+        else if (node.kind === 'rule' && meantAsFile(ref) && !inCode(offset)) { this.problem('warning', 'broken-import', `Imported file "@${ref}" does not exist`, file, lineAt(offset), node.id); }
       }
     }
 
@@ -616,8 +629,8 @@ class GraphBuilder {
       }
     }
 
-    // /command and /plugin:command. Skills can be called the same way.
-    for (const m of text.matchAll(/(^|[\s(`"'*>])\/([a-z0-9][\w-]*(?::[\w-]+)?)(?![\w\/.-])/gim)) {
+    // /command, /folder:command and /plugin:command. Skills can be called the same way.
+    for (const m of text.matchAll(/(^|[\s(`"'*>])\/([a-z0-9][\w-]*(?::[\w-]+)*)(?![\w\/-]|\.\w)/gim)) {
       const target = this.resolve('command', m[2], scope) ?? this.resolve('skill', m[2], scope);
       if (target && target.id !== node.id) {
         this.addEdge(node.id, target.id, this.kindOfEdgeTo(target.id), 'link', `/${m[2]}`, file, lineAt(m.index! + m[1].length));
@@ -761,9 +774,12 @@ function readText(p: string): string | undefined {
   try { return fs.readFileSync(p, 'utf8'); } catch { return undefined; }
 }
 
+/** Some editors start a file with a byte order mark, which JSON.parse rejects. */
+function stripBom(text: string): string { return text.replace(/^\uFEFF/, ''); }
+
 function parseJson(text: string): Record<string, unknown> | undefined {
   try {
-    const v: unknown = JSON.parse(text.replace(/^\uFEFF/, ''));
+    const v: unknown = JSON.parse(stripBom(text));
     return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
   } catch { return undefined; }
 }
@@ -817,6 +833,12 @@ function fenceTester(text: string): (offset: number) => boolean {
   }
   if (open !== undefined) { ranges.push([open, text.length]); }
   return (offset: number) => ranges.some(([a, b]) => offset >= a && offset <= b);
+}
+
+/** Returns a test for whether an offset is inside a `code span` on one line. */
+function inlineCodeTester(text: string): (offset: number) => boolean {
+  const ranges = [...text.matchAll(/(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g)].map(m => [m.index!, m.index! + m[0].length]);
+  return (offset: number) => ranges.some(([a, b]) => offset >= a && offset < b);
 }
 
 function splitPaths(v: unknown): string[] {

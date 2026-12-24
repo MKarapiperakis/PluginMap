@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, test } from 'node:test';
+import { parseMarkdown } from '../src/frontmatter';
 import { buildGraph } from '../src/graphBuilder';
 import { Graph } from '../src/model';
 
@@ -111,7 +112,7 @@ test('an unknown plugin prefix does not match another plugin', () => {
     'commands/run.md': '---\ndescription: d\n---\nTry /front:test',
   });
   assert.deepEqual(codes(g, 'unknown-skill'), ['Unknown skill "ghost:other-skill" in "skills"']);
-  assert.deepEqual(edges(g).sort(), ['good > uses-skill > other-skill (declared)', 'run > invokes > test (link)']);
+  assert.deepEqual(edges(g).sort(), ['good > uses-skill > other-skill (declared)', 'run > invokes > front:test (link)']);
 });
 
 test('a "skill:" label in text is not a plugin prefix', () => {
@@ -151,4 +152,83 @@ test('/name links to a skill when no command has that name', () => {
     '.claude/commands/go.md': '---\ndescription: d\n---\nThen /both',
   });
   assert.deepEqual(edges(g).sort(), ['both > uses-skill > my-skill (link)', 'go > invokes > both (link)']);
+});
+
+test('hook paths may have quotes around the variable only', () => {
+  const hook = (command: string) => JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command }] }] } });
+  const g = build({ '.claude/settings.json': hook('"$CLAUDE_PROJECT_DIR"/.claude/hooks/x.sh'), '.claude/hooks/x.sh': '' });
+  assert.deepEqual(edges(g), ['Stop > runs > x.sh (link)']);
+  const p = build({ [PLUGIN]: manifest(), 'hooks/hooks.json': hook('"${CLAUDE_PLUGIN_ROOT}"/gone.sh') });
+  assert.equal(codes(p, 'broken-path').length, 1);
+});
+
+test('/name links at the end of a sentence, but not in a file name', () => {
+  const files = (body: string) => ({ '.claude/skills/ship-it/SKILL.md': md('ship-it'), 'CLAUDE.md': body });
+  assert.deepEqual(edges(build(files('Then run /ship-it.'))), ['CLAUDE.md > uses-skill > ship-it (link)']);
+  assert.deepEqual(edges(build(files('Open /ship-it.html or /ship-it/x'))), []);
+});
+
+test('MCP tools link to the plugin they name', () => {
+  const mcp = '{"mcpServers":{"github":{"command":"x"}}}';
+  const g = build({
+    ['a/' + PLUGIN]: '{"name":"a"}', 'a/.mcp.json': mcp,
+    ['my-b/' + PLUGIN]: '{"name":"my-b"}', 'my-b/.mcp.json': mcp,
+    '.claude/agents/z.md': md('z', '', 'tools: mcp__plugin_my-b_github__get, mcp__plugin_c_github__get\n'),
+  });
+  assert.deepEqual(g.edges.filter(e => e.kind === 'uses-mcp').map(e => e.target), ['mcp:my-b:github']);
+  assert.equal(codes(g, 'unknown-mcp').length, 1);
+});
+
+test('imports from dot folders are linked and checked', () => {
+  const g = build({ 'CLAUDE.md': 'See @.claude/x.md and @.claude/gone.md', '.claude/x.md': '' });
+  assert.deepEqual(edges(g), ['CLAUDE.md > references > x.md (link)']);
+  assert.deepEqual(codes(g, 'broken-import'), ['Imported file "@.claude/gone.md" does not exist']);
+});
+
+test('domains, package names and inline code are not broken links', () => {
+  const g = build({
+    '.claude/settings.json': '{}',
+    'CLAUDE.md': 'Mail @example.com, use @types/node.js. Write `[text](path.md)` or `see @foo.md`.\n[`code`](gone.md) @docs/gone.md',
+  });
+  assert.deepEqual(codes(g, 'broken-link'), ['Link target "gone.md" does not exist']);
+  assert.deepEqual(codes(g, 'broken-import'), ['Imported file "@docs/gone.md" does not exist']);
+});
+
+test('plugin.json may start with a byte order mark', () => {
+  const g = build({ [PLUGIN]: '\uFEFF' + manifest() });
+  assert.deepEqual(names(g, 'plugin'), ['plug']);
+  assert.equal(g.problems.length, 0);
+});
+
+test('loose files belong to the nearest project', () => {
+  const g = build({
+    '.claude/settings.json': '{}', 'pkg/.claude/settings.json': '{}',
+    'pkg/sub/CLAUDE.md': '', 'other/CLAUDE.md': '',
+    ['plug/' + PLUGIN]: manifest(), 'plug/.claude/settings.json': '{}', 'plug/sub/CLAUDE.md': '',
+  });
+  const scopes = Object.fromEntries(g.nodes.filter(n => n.kind === 'rule').map(n => [n.name, n.scopeId]));
+  assert.deepEqual(scopes, { 'other/CLAUDE.md': 'root/.claude', 'pkg/sub/CLAUDE.md': 'pkg/.claude', 'plug/sub/CLAUDE.md': 'plug' });
+});
+
+test('commands in subfolders are named folder:command', () => {
+  const g = build({
+    [PLUGIN]: manifest(),
+    'commands/front/test.md': md('x'), 'commands/back/test.md': md('x'), 'commands/a/b/c.md': md('x'),
+    'commands/go.md': md('x', 'Run /back:test then /plug:front:test and /a:b:c.'),
+  });
+  assert.deepEqual(names(g, 'command'), ['a:b:c', 'back:test', 'front:test', 'go']);
+  assert.deepEqual(codes(g, 'duplicate-name'), []);
+  assert.deepEqual(edges(g).sort(), ['a:b:c', 'back:test', 'front:test'].map(n => `go > invokes > ${n} (link)`));
+});
+
+test('a skill name mismatch points at the name line', () => {
+  const g = build({ '.claude/skills/foo/SKILL.md': '---\ndescription: d\nmodel: opus\nname: bar\n---\n' });
+  assert.equal(g.problems.find(p => p.code === 'name-mismatch')?.line, 3);
+});
+
+test('empty frontmatter keeps the whole body', () => {
+  const p = parseMarkdown('---\n---\nkeep me\n---\nafter\n');
+  assert.equal(p.body, 'keep me\n---\nafter\n');
+  assert.equal(p.bodyStartLine, 2);
+  assert.deepEqual(parseMarkdown('---\nname: a\n---\nb').data, { name: 'a' });
 });

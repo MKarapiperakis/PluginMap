@@ -46,7 +46,7 @@ The report updates while you edit, and **Open in VS Code** jumps to the file. Th
 | `agent:` frontmatter | → agent (declared) |
 | Hook `matcher` | hook → tool or MCP server (declared) |
 | `subagent_type: "name"` | → agent (link) |
-| `/name` and `/plugin:name` | → command, or skill if no command has that name (link) |
+| `/name`, `/folder:name` and `/plugin:name` | → command, or skill if no command has that name (link) |
 | `[text](path)`, `@path` imports, `${CLAUDE_PLUGIN_ROOT}/…`, relative paths that exist | → file, script or component (link) |
 | `mcp__server__tool` in text | → MCP server (mention) |
 | A skill or agent's name in plain text | → skill or agent (mention) |

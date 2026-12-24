@@ -40,6 +40,7 @@ interface Session {
  */
 export class ReportServer implements vscode.Disposable {
   private server: http.Server | undefined;
+  private starting: Promise<void> | undefined;
   private port = 0;
   private readonly token = crypto.randomBytes(18).toString('hex');
   private readonly sessions = new Map<string, Session>();
@@ -86,6 +87,12 @@ export class ReportServer implements vscode.Disposable {
 
   private start(): Promise<void> {
     if (this.server) { return Promise.resolve(); }
+    // Reports opened at the same time share one server.
+    this.starting ??= this.listen().finally(() => { this.starting = undefined; });
+    return this.starting;
+  }
+
+  private listen(): Promise<void> {
     return new Promise((resolve, reject) => {
       const server = http.createServer((req, res) => {
         this.handle(req, res).catch(err => {
