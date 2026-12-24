@@ -133,15 +133,17 @@
     const nodes = data.graph.nodes.filter(n => state.kinds[n.kind] !== false);
     const ids = new Set(nodes.map(n => n.id));
     const edges = data.graph.edges.filter(e =>
-      ids.has(e.source) && ids.has(e.target) && state.conf[e.confidence] !== false &&
-      (e.kind !== 'contains' || state.membership));
+      ids.has(e.source) && ids.has(e.target) &&
+      // Membership has its own switch, so the certainty filters leave it alone.
+      (e.kind === 'contains' ? state.membership : state.conf[e.confidence] !== false));
     return { nodes, edges };
   }
 
   function relPath(file) {
     if (!file || !data) { return file || ''; }
     const root = data.root.replace(/[\\/]+$/, '');
-    return file.toLowerCase().startsWith(root.toLowerCase()) ? file.slice(root.length + 1).replace(/\\/g, '/') : file;
+    const inside = file.toLowerCase().startsWith(root.toLowerCase()) && /[\\/]/.test(file.charAt(root.length));
+    return inside ? file.slice(root.length + 1).replace(/\\/g, '/') : file;
   }
 
   async function openInEditor(file, line) {
@@ -155,7 +157,8 @@
       }
     } else {
       const p = file.replace(/\\/g, '/').replace(/^\/+/, '');
-      location.href = `${data.uriScheme || 'vscode'}://file/${encodeURI(p)}:${(line || 0) + 1}`;
+      const url = encodeURI(p).replace(/#/g, '%23').replace(/\?/g, '%3F');
+      location.href = `${data.uriScheme || 'vscode'}://file/${url}:${(line || 0) + 1}`;
     }
   }
 
@@ -613,7 +616,8 @@
         e.file ? h('button', { class: 'go', title: `Open where this is written${e.evidence ? ':\n' + e.evidence : ''}`, onclick: () => openInEditor(e.file, e.line) }, '↗') : null)));
 
     panel.hidden = false;
-    panel.replaceChildren(
+    // replaceChildren would print null and arrays as text.
+    panel.replaceChildren(...[
       h('div', { class: 'head' },
         h('span', { class: 'badge', style: `background:${kindOf(n.kind).color}` }, n.kind),
         h('button', { class: 'close', title: 'Close (Esc)', onclick: () => select(null) }, '×')),
@@ -626,7 +630,7 @@
       problems.length ? [h('h3', {}, `Problems (${problems.length})`), h('ul', { class: 'problems' }, problems.map(p => h('li', { class: p.severity }, p.message)))] : null,
       h('h3', {}, `Uses (${out.length})`), out.length ? list(out, 'out') : h('p', { class: 'muted' }, 'Nothing.'),
       h('h3', {}, `Used by (${inc.length})`), inc.length ? list(inc, 'in') : h('p', { class: 'muted' }, 'Nothing refers to it.'),
-    );
+    ].flat().filter(Boolean));
   }
 
   // ------------------------------------------------------------------- search

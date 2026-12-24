@@ -60,7 +60,7 @@
       else if (k === 'style') { el.setAttribute('style', v); }
       else { el.setAttribute(k, v === true ? '' : String(v)); }
     }
-    for (const c of children.flat()) {
+    for (const c of children.flat(Infinity)) {
       if (c === undefined || c === null || c === false) { continue; }
       el.append(c instanceof Node ? c : document.createTextNode(String(c)));
     }
@@ -90,8 +90,8 @@
     const ids = new Set(nodes.map(n => n.id));
     let edges = graph.edges.filter(e =>
       ids.has(e.source) && ids.has(e.target) &&
-      state.conf[e.confidence] !== false &&
-      (e.kind !== 'contains' || state.contains || state.view === 'clusters'));
+      // Membership has its own switch, so the certainty filters leave it alone.
+      (e.kind === 'contains' ? state.contains || state.view === 'clusters' : state.conf[e.confidence] !== false));
 
     if (state.focusMode && selected && ids.has(selected)) {
       const fromScope = SCOPE_KINDS.has(byId.get(selected)?.kind);
@@ -312,9 +312,21 @@
       cy.layout(layout(state.view)).run();
     }
 
-    cy.on('tap', 'node', evt => select(evt.target.id()));
+    // Focus mode redraws the graph on every selection. Redrawing on the first
+    // tap would lose the second tap of a double-click, so wait for 'onetap'.
+    cy.on('tap', 'node', evt => {
+      if (!state.focusMode) { select(evt.target.id()); return; }
+      selected = evt.target.id();
+      highlight();
+      showDetails();
+    });
+    cy.on('onetap', 'node', evt => { if (state.focusMode) { select(evt.target.id()); } });
     cy.on('tap', evt => { if (evt.target === cy) { select(null); } });
-    cy.on('dbltap', 'node', evt => openNode(evt.target.id()));
+    cy.on('dbltap', 'node', evt => {
+      const id = evt.target.id();
+      openNode(id);
+      if (state.focusMode) { select(id); }
+    });
     highlight();
     applySearch();
   }
@@ -397,7 +409,8 @@
         h('span', { class: `tag ${e.confidence}`, title: e.evidence || '' }, e.kind),
         e.file ? h('button', { class: 'icon', title: `Go to where this is written${e.evidence ? ':\n' + e.evidence : ''}`, onclick: () => openLocation(e.file, e.line) }, '↗') : null)));
 
-    panel.replaceChildren(
+    // replaceChildren would print null as text, so drop the sections that do not apply.
+    panel.replaceChildren(...[
       h('div', { class: 'head' },
         h('span', { class: 'badge', style: `background:${kind.color}` }, n.kind),
         h('button', { class: 'icon close', title: 'Close', onclick: () => select(null) }, '×')),
@@ -413,7 +426,7 @@
           h('button', { class: 'link', onclick: () => openLocation(p.file, p.line) }, p.message))))) : null,
       h('section', {}, h('h3', {}, `Uses (${out.length})`), out.length ? edgeList(out, 'out') : h('p', { class: 'muted' }, 'Nothing.')),
       h('section', {}, h('h3', {}, `Used by (${inc.length})`), inc.length ? edgeList(inc, 'in') : h('p', { class: 'muted' }, 'Nothing refers to it.')),
-    );
+    ].filter(Boolean));
     if (wasHidden) { resizeSoon(); }
   }
 

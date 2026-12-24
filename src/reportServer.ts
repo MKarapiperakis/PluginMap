@@ -151,7 +151,9 @@ export class ReportServer implements vscode.Disposable {
       try { msg = JSON.parse(body); } catch { return send(res, 400, 'Bad request'); }
       if (typeof msg.file !== 'string' || !session.files.has(fileKey(msg.file))) { return send(res, 403, 'Not part of this graph'); }
       const line = Math.max(0, typeof msg.line === 'number' ? msg.line : 0);
-      await vscode.window.showTextDocument(vscode.Uri.file(msg.file), { selection: new vscode.Range(line, 0, line, 0), preview: true });
+      // Unlike showTextDocument, vscode.open also handles images and other binary files.
+      const options: vscode.TextDocumentShowOptions = { selection: new vscode.Range(line, 0, line, 0), preview: true };
+      await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(msg.file), options);
       res.writeHead(204);
       res.end();
       return;

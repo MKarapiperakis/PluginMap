@@ -46,7 +46,7 @@ The report updates while you edit, and **Open in VS Code** jumps to the file. Th
 | `agent:` frontmatter | → agent (declared) |
 | Hook `matcher` | hook → tool or MCP server (declared) |
 | `subagent_type: "name"` | → agent (link) |
-| `/command` and `/plugin:command` | → command (link) |
+| `/name` and `/plugin:name` | → command, or skill if no command has that name (link) |
 | `[text](path)`, `@path` imports, `${CLAUDE_PLUGIN_ROOT}/…`, relative paths that exist | → file, script or component (link) |
 | `mcp__server__tool` in text | → MCP server (mention) |
 | A skill or agent's name in plain text | → skill or agent (mention) |
@@ -85,6 +85,6 @@ npm install
 npm test          # compiles and runs the scanner tests
 ```
 
-Press **F5** in VS Code to start a development window with the demo plugin in `test/fixtures` open.
+Press **F5** in VS Code to start a development window, then open a folder that contains your own plugin or `.claude` setup.
 
 `npm run package` builds a `.vsix` you can install with *Extensions: Install from VSIX…*.

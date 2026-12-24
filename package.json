@@ -203,7 +203,7 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile && node --test out/test/graph.test.js",
+    "test": "npm run compile && node --test out/test/graph.test.js out/test/regressions.test.js",
     "package": "vsce package"
   },
   "dependencies": {

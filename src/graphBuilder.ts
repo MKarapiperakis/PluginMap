@@ -64,6 +64,12 @@ class GraphBuilder {
   /** File path key -> node id, for every component that is a file. */
   private readonly fileToNode = new Map<string, string>();
   private readonly claimed = new Set<string>();
+  /** Real paths of components reached through a symbolic link, so the walk does not add them again. */
+  private readonly linked = new Set<string>();
+  /** Hook and MCP files already read, per scope. A manifest may name the default file again. */
+  private readonly configsRead = new Set<string>();
+  /** Hook matchers, resolved once all MCP servers are known. */
+  private readonly matchers: { node: GraphNode; matcher: string; scope: Scope }[] = [];
   private readonly folderScopes = new Map<string, Scope>();
   private readonly ignore: Set<string>;
   private readonly home: string;
@@ -133,7 +139,7 @@ class GraphBuilder {
     // Loose files that no plugin or .claude folder claimed.
     const lower = new Map(entries.filter(e => e.isFile()).map(e => [e.name.toLowerCase(), e.name]));
     const skillFile = lower.get('skill.md');
-    if (skillFile && !this.claimed.has(key(path.join(dir, skillFile)))) {
+    if (skillFile && !this.isClaimed(path.join(dir, skillFile))) {
       this.addSkill(ctx ?? this.folderScope(root), dir);
     }
     for (const memory of ['claude.md', 'claude.local.md']) {
@@ -149,11 +155,11 @@ class GraphBuilder {
       for (const e of entries) {
         if (!e.isFile() || !e.name.toLowerCase().endsWith('.md')) { continue; }
         const f = path.join(dir, e.name);
-        if (this.claimed.has(key(f))) { continue; }
+        if (this.isClaimed(f)) { continue; }
         const kind: NodeKind = base === 'agents' ? 'agent' : 'command';
-        // Outside a plugin or .claude folder, only count files that look the part.
+        // Not in a place Claude Code loads from, so only count files that look the part.
         if (kind === 'agent' && !looksLikeAgent(f)) { continue; }
-        if (kind === 'command' && !ctx && !hasFrontmatter(f)) { continue; }
+        if (kind === 'command' && !hasFrontmatter(f)) { continue; }
         this.addMarkdown(ctx ?? this.folderScope(root), kind, f);
       }
     }
@@ -259,6 +265,7 @@ class GraphBuilder {
       const text = readText(f);
       if (text === undefined) { continue; }
       const json = parseJson(text);
+      if (!json) { this.problem('error', 'invalid-json', 'Settings file is not valid JSON', f, 0, scope.nodeId); }
       if (json && typeof json.hooks === 'object' && json.hooks) {
         this.collectHooks(scope, json.hooks as Record<string, unknown>, f, text, baseDir);
       }
@@ -268,15 +275,14 @@ class GraphBuilder {
   }
 
   private collectSkills(scope: Scope, dir: string): void {
+    if (path.basename(dir).toLowerCase() === 'skill.md') { dir = path.dirname(dir); }
     if (!isDir(dir)) { return; }
     if (findSkillFile(dir)) { this.addSkill(scope, dir); return; }
     let entries: fs.Dirent[];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
-      if (e.isDirectory()) {
-        const sub = path.join(dir, e.name);
-        if (findSkillFile(sub)) { this.addSkill(scope, sub); }
-      }
+      const sub = path.join(dir, e.name);
+      if (isDirEntry(e, sub) && findSkillFile(sub)) { this.addSkill(scope, sub); }
     }
   }
 
@@ -291,14 +297,18 @@ class GraphBuilder {
     }
   }
 
-  private collectMarkdown(scope: Scope, kind: 'agent' | 'command', dir: string): void {
-    for (const f of listMarkdown(dir)) { this.addMarkdown(scope, kind, f); }
+  /** target is a folder, or a single .md file named in a manifest. */
+  private collectMarkdown(scope: Scope, kind: 'agent' | 'command', target: string): void {
+    const files = target.toLowerCase().endsWith('.md') && isFile(target) ? [target] : listMarkdown(target);
+    for (const f of files) { this.addMarkdown(scope, kind, f); }
   }
 
   private addMarkdown(scope: Scope, kind: NodeKind, file: string, fallbackName?: string): GraphNode | undefined {
     const k = key(file);
     if (this.claimed.has(k)) { return undefined; }
     this.claimed.add(k);
+    const real = key(realPath(file));
+    if (real !== k) { this.linked.add(real); }
     const text = readText(file);
     if (text === undefined) { return undefined; }
     const parsed = parseMarkdown(text);
@@ -344,7 +354,20 @@ class GraphBuilder {
     return node;
   }
 
+  private isClaimed(file: string): boolean {
+    return this.claimed.has(key(file)) || this.linked.has(key(file));
+  }
+
+  /** True the first time a scope reads a config file. */
+  private firstRead(scope: Scope, file: string): boolean {
+    const k = `${scope.id}|${key(file)}`;
+    if (this.configsRead.has(k)) { return false; }
+    this.configsRead.add(k);
+    return true;
+  }
+
   private collectHooksFile(scope: Scope, file: string, baseDir: string): void {
+    if (!this.firstRead(scope, file)) { return; }
     const text = readText(file);
     if (text === undefined) { return; }
     this.claimed.add(key(file));
@@ -380,20 +403,14 @@ class GraphBuilder {
         });
         this.addEdge(scope.nodeId, node.id, 'contains', 'declared');
 
-        for (const token of matcher.split('|').map(t => t.trim())) {
-          if (token.startsWith('mcp__')) {
-            const server = this.resolveMcp(token, scope);
-            if (server) { this.addEdge(node.id, server.id, 'uses-mcp', 'declared', `matcher: ${matcher}`, file, line); }
-          } else if (/^[A-Z][A-Za-z]+$/.test(token)) {
-            this.addEdge(node.id, this.toolNode(token).id, 'uses-tool', 'declared', `matcher: ${matcher}`, file, line);
-          }
-        }
+        if (matcher) { this.matchers.push({ node, matcher, scope }); }
         for (const c of commands) { this.commandTexts.push({ node, text: c, scope, baseDir, line }); }
       });
     }
   }
 
   private collectMcpFile(scope: Scope, file: string, baseDir: string): void {
+    if (!this.firstRead(scope, file)) { return; }
     const text = readText(file);
     if (text === undefined) { return; }
     this.claimed.add(key(file));
@@ -445,7 +462,10 @@ class GraphBuilder {
     }
   }
 
-  /** Finds a component by name, preferring the same scope. Accepts "plugin:name". */
+  /**
+   * Finds a component by name, preferring the same scope. Accepts "plugin:name",
+   * and "folder:name" for commands in a subfolder. An unknown prefix is no match.
+   */
   private resolve(kind: NodeKind, ref: string, from: Scope): GraphNode | undefined {
     let name = ref.trim().replace(/^["'`]|["'`]$/g, '');
     let scopeName: string | undefined;
@@ -454,8 +474,8 @@ class GraphBuilder {
     const candidates = this.index.get(`${kind}:${name.toLowerCase()}`) ?? [];
     if (candidates.length === 0) { return undefined; }
     if (scopeName) {
-      const m = candidates.find(n => this.scopeById.get(n.scopeId ?? '')?.name === scopeName);
-      if (m) { return m; }
+      return candidates.find(n => this.scopeById.get(n.scopeId ?? '')?.name === scopeName)
+        ?? (kind === 'command' ? candidates.find(n => n.file && path.basename(path.dirname(n.file)) === scopeName) : undefined);
     }
     return candidates.find(n => n.scopeId === from.id) ?? candidates[0];
   }
@@ -478,6 +498,16 @@ class GraphBuilder {
 
   private resolveDeclared(): void {
     this.buildIndex();
+    for (const { node, matcher, scope } of this.matchers) {
+      for (const token of matcher.split('|').map(t => t.trim())) {
+        if (token.startsWith('mcp__')) {
+          const server = this.resolveMcp(token, scope);
+          if (server) { this.addEdge(node.id, server.id, 'uses-mcp', 'declared', `matcher: ${matcher}`, node.file, node.line); }
+        } else if (/^[A-Z][A-Za-z]+$/.test(token)) {
+          this.addEdge(node.id, this.toolNode(token).id, 'uses-tool', 'declared', `matcher: ${matcher}`, node.file, node.line);
+        }
+      }
+    }
     for (const c of this.md) {
       const { node, parsed, scope } = c;
       const fm = parsed.data;
@@ -543,15 +573,16 @@ class GraphBuilder {
     // ${CLAUDE_PLUGIN_ROOT}/path
     for (const m of text.matchAll(/\$\{?CLAUDE_PLUGIN_ROOT\}?[\\/]([\w.\-\/\\]+)/g)) {
       const root = scope.kind === 'plugin' ? scope.dir : baseDir;
-      const target = path.resolve(root, m[1].replace(/["']+$/, ''));
-      if (isFile(target)) { linkFile(target, m.index!, m[0]); }
-      else if (!inFence(m.index!)) { this.problem('warning', 'broken-path', `"${m[0]}" does not exist`, file, lineAt(m.index!), node.id); }
+      const raw = m[0].replace(/\.+$/, ''); // a final dot ends the sentence, not the path
+      const target = path.resolve(root, m[1].replace(/\.+$/, ''));
+      if (isFile(target)) { linkFile(target, m.index!, raw); }
+      else if (!exists(target) && !inFence(m.index!)) { this.problem('warning', 'broken-path', `"${raw}" does not exist`, file, lineAt(m.index!), node.id); }
     }
     // $CLAUDE_PROJECT_DIR/path
     for (const m of text.matchAll(/\$\{?CLAUDE_PROJECT_DIR\}?[\\/]([\w.\-\/\\]+)/g)) {
       const projectDir = scope.kind === 'project' ? path.dirname(scope.dir) : baseDir;
-      const target = path.resolve(projectDir, m[1].replace(/["']+$/, ''));
-      if (isFile(target)) { linkFile(target, m.index!, m[0]); }
+      const target = path.resolve(projectDir, m[1].replace(/\.+$/, ''));
+      if (isFile(target)) { linkFile(target, m.index!, m[0].replace(/\.+$/, '')); }
     }
 
     if (isMarkdown) {
@@ -576,20 +607,20 @@ class GraphBuilder {
       }
     }
 
-    // Plain relative paths that exist: references/guide.md, scripts/build.py, ./run.sh
-    for (const m of text.matchAll(/(?<![\w\/\\.$@{}-])((?:\.{1,2}[\\/])?[\w-]+(?:[\\/][\w.-]+)*\.[A-Za-z0-9]{1,5})(?![\w\/\\])/g)) {
+    // Plain relative paths that exist: references/guide.md, ./run.sh, ../../a.md, .claude/hooks/b.js
+    for (const m of text.matchAll(/(?<![\w\/\\.$@{}-])((?:\.{1,2}[\\/])*\.?[\w-]+(?:[\\/][\w.-]+)*\.[A-Za-z0-9]{1,5})(?![\w\/\\])/g)) {
       const ref = m[1];
-      for (const dir of [baseDir, scope.kind === 'plugin' ? scope.dir : path.dirname(scope.dir)]) {
+      for (const dir of [baseDir, scopeRoot(scope)]) {
         const abs = path.resolve(dir, ref);
         if (isFile(abs)) { linkFile(abs, m.index!, ref); break; }
       }
     }
 
-    // /command and /plugin:command
+    // /command and /plugin:command. Skills can be called the same way.
     for (const m of text.matchAll(/(^|[\s(`"'*>])\/([a-z0-9][\w-]*(?::[\w-]+)?)(?![\w\/.-])/gim)) {
-      const target = this.resolve('command', m[2], scope);
+      const target = this.resolve('command', m[2], scope) ?? this.resolve('skill', m[2], scope);
       if (target && target.id !== node.id) {
-        this.addEdge(node.id, target.id, 'invokes', 'link', `/${m[2]}`, file, lineAt(m.index! + m[1].length));
+        this.addEdge(node.id, target.id, this.kindOfEdgeTo(target.id), 'link', `/${m[2]}`, file, lineAt(m.index! + m[1].length));
       }
     }
 
@@ -615,7 +646,7 @@ class GraphBuilder {
         for (const m of text.matchAll(p.re)) {
           const lt = lineText(m.index!);
           if (p.needsContext && !/\b(skills?|agents?|subagents?)\b/i.test(lt)) { continue; }
-          const target = this.resolve(p.kind, m[1], scope);
+          const target = this.resolve(p.kind, m[1].replace(/^(skill|agent)s?:/i, ''), scope);
           if (!target || target.id === node.id) { continue; }
           this.addEdge(node.id, target.id, p.kind === 'skill' ? 'uses-skill' : 'delegates', 'mention', lt, file, lineAt(m.index!));
           break; // one mention per target is enough
@@ -682,7 +713,7 @@ class GraphBuilder {
     const id = `file:${key(file)}`;
     const existing = this.nodes.get(id);
     if (existing) { return existing; }
-    const rel = path.relative(scope.kind === 'plugin' ? scope.dir : path.dirname(scope.dir), file).replace(/\\/g, '/');
+    const rel = path.relative(scopeRoot(scope), file).replace(/\\/g, '/');
     return this.addNode({ id, kind: 'file', name: path.basename(file), scopeId: scope.id, file, line: 0, description: rel, meta: { relPath: rel } });
   }
 
@@ -713,13 +744,26 @@ function exists(p: string): boolean { return stat(p) !== undefined; }
 function isFile(p: string): boolean { return stat(p)?.isFile() ?? false; }
 function isDir(p: string): boolean { return stat(p)?.isDirectory() ?? false; }
 
+function realPath(p: string): string {
+  try { return fs.realpathSync(p); } catch { return p; }
+}
+/** Like Dirent.isDirectory, but also true for a link to a folder. */
+function isDirEntry(e: fs.Dirent, p: string): boolean {
+  return e.isDirectory() || (e.isSymbolicLink() && isDir(p));
+}
+
+/** The folder that paths such as "docs/guide.md" start from, besides the file's own folder. */
+function scopeRoot(scope: Scope): string {
+  return scope.kind === 'plugin' || scope.kind === 'folder' ? scope.dir : path.dirname(scope.dir);
+}
+
 function readText(p: string): string | undefined {
   try { return fs.readFileSync(p, 'utf8'); } catch { return undefined; }
 }
 
 function parseJson(text: string): Record<string, unknown> | undefined {
   try {
-    const v: unknown = JSON.parse(text);
+    const v: unknown = JSON.parse(text.replace(/^\uFEFF/, ''));
     return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
   } catch { return undefined; }
 }
@@ -733,14 +777,17 @@ function findSkillFile(dir: string): string | undefined {
 
 function listMarkdown(dir: string): string[] {
   const out: string[] = [];
+  const seen = new Set<string>(); // links can form a loop
   const visit = (d: string, depth: number) => {
-    if (depth > 4) { return; }
+    const real = key(realPath(d));
+    if (depth > 4 || seen.has(real)) { return; }
+    seen.add(real);
     let entries: fs.Dirent[];
     try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
       const p = path.join(d, e.name);
-      if (e.isDirectory()) { visit(p, depth + 1); }
-      else if (e.isFile() && e.name.toLowerCase().endsWith('.md')) { out.push(p); }
+      if (isDirEntry(e, p)) { visit(p, depth + 1); }
+      else if ((e.isFile() || e.isSymbolicLink()) && e.name.toLowerCase().endsWith('.md')) { out.push(p); }
     }
   };
   visit(dir, 0);

@@ -68,11 +68,16 @@ export class GraphPanel {
         break;
       case 'open': {
         const line = Math.max(0, m.line ?? 0);
-        await vscode.window.showTextDocument(vscode.Uri.file(m.file), {
-          selection: new vscode.Range(line, 0, line, 0),
-          viewColumn: vscode.ViewColumn.Beside,
-          preview: true,
-        });
+        try {
+          // Unlike showTextDocument, vscode.open also handles images and other binary files.
+          await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(m.file), {
+            selection: new vscode.Range(line, 0, line, 0),
+            viewColumn: vscode.ViewColumn.Beside,
+            preview: true,
+          } satisfies vscode.TextDocumentShowOptions);
+        } catch (e) {
+          void vscode.window.showErrorMessage(`PluginMap could not open ${m.file}: ${e instanceof Error ? e.message : String(e)}`);
+        }
         break;
       }
       case 'exportMermaid':

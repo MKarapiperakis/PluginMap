@@ -1,3 +1,5 @@
+import * as os from 'os';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { buildGraph, DEFAULT_IGNORE } from './graphBuilder';
 import { emptyGraph, Graph } from './model';
@@ -9,25 +11,51 @@ export class GraphService implements vscode.Disposable {
   readonly onDidChange = this.emitter.event;
   private timer: NodeJS.Timeout | undefined;
   private readonly disposables: vscode.Disposable[] = [];
+  private userWatcher: vscode.FileSystemWatcher | undefined;
 
   constructor() {
     const watcher = vscode.workspace.createFileSystemWatcher('**/*');
-    const onFs = (uri: vscode.Uri) => {
-      const p = uri.fsPath.replace(/\\/g, '/');
-      if (/\/(node_modules|\.git)\//.test(p)) { return; }
-      const ext = p.slice(p.lastIndexOf('/') + 1).includes('.') ? p.slice(p.lastIndexOf('.')).toLowerCase() : '';
-      // Markdown, JSON and anything without an extension (folders, scripts) can change the graph.
-      if (ext === '' || ext === '.md' || ext === '.json' || p.includes('/scripts/')) { this.scheduleRefresh(); }
+    // The scanner reads the content of Markdown and JSON files only.
+    const onChange = (uri: vscode.Uri) => {
+      if (/\.(md|json)$/i.test(uri.fsPath) && !isInside(uri, ['node_modules', '.git'])) { this.scheduleRefresh(); }
     };
+    // Any file or folder can be the target of a link, so one appearing or
+    // disappearing matters, except build output and other ignored folders.
+    const onCreateOrDelete = (uri: vscode.Uri) => {
+      const ignored = vscode.workspace.getConfiguration('pluginmap').get<string[]>('ignoreFolders', DEFAULT_IGNORE);
+      if (!isInside(uri, ['node_modules', '.git', ...ignored])) { this.scheduleRefresh(); }
+      else { onChange(uri); }
+    };
+    this.watchUserConfig();
     this.disposables.push(
       watcher,
-      watcher.onDidCreate(onFs),
-      watcher.onDidChange(onFs),
-      watcher.onDidDelete(onFs),
+      watcher.onDidCreate(onCreateOrDelete),
+      watcher.onDidChange(onChange),
+      watcher.onDidDelete(onCreateOrDelete),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.scheduleRefresh()),
-      vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('pluginmap')) { this.scheduleRefresh(); } }),
+      vscode.workspace.onDidChangeConfiguration(e => {
+        if (!e.affectsConfiguration('pluginmap')) { return; }
+        this.watchUserConfig();
+        this.scheduleRefresh();
+      }),
       this.emitter,
     );
+  }
+
+  /** Watches ~/.claude while it is part of the graph. It is usually outside the workspace. */
+  private watchUserConfig(): void {
+    this.userWatcher?.dispose();
+    this.userWatcher = undefined;
+    if (!vscode.workspace.getConfiguration('pluginmap').get<boolean>('includeUserConfig', false)) { return; }
+    // Only the parts that are scanned: Claude Code writes logs and history to the other folders all the time.
+    const pattern = '{CLAUDE.md,settings.json,settings.local.json,skills/**,agents/**,commands/**,rules/**,hooks/**}';
+    const watcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(vscode.Uri.file(path.join(os.homedir(), '.claude')), pattern));
+    // Disposing the watcher also ends these subscriptions.
+    watcher.onDidCreate(() => this.scheduleRefresh());
+    watcher.onDidChange(() => this.scheduleRefresh());
+    watcher.onDidDelete(() => this.scheduleRefresh());
+    this.userWatcher = watcher;
   }
 
   get current(): Graph { return this.graph; }
@@ -64,6 +92,13 @@ export class GraphService implements vscode.Disposable {
 
   dispose(): void {
     if (this.timer) { clearTimeout(this.timer); }
+    this.userWatcher?.dispose();
     for (const d of this.disposables) { d.dispose(); }
   }
+}
+
+/** Whether a file is somewhere below one of the named folders, looking only at its path within the workspace. */
+function isInside(uri: vscode.Uri, folders: string[]): boolean {
+  const parents = vscode.workspace.asRelativePath(uri, false).split(/[\\/]/).slice(0, -1);
+  return parents.some(p => folders.includes(p));
 }
