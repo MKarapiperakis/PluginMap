@@ -85,6 +85,6 @@ npm install
 npm test          # compiles and runs the scanner tests
 ```
 
-Press **F5** in VS Code to start a development window, then open a folder that contains your own plugin or `.claude` setup.
+Press **F5** in VS Code to start a development window, then open a folder that contains your own plugin or `.claude` setup. To see a small example, open [examples/demo-workspace](examples/demo-workspace/README.md).
 
 `npm run package` builds a `.vsix` you can install with *Extensions: Install from VSIX…*.
