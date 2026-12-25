@@ -2,7 +2,7 @@
 
 See how the pieces of a Claude Code plugin connect: skills, agents, slash commands, hooks, MCP servers, `CLAUDE.md` rules and the files they point to.
 
-PluginMap scans your workspace, works out who refers to whom, and draws it in six views. It refreshes as you edit, and reports broken references in the Problems panel.
+PluginMap scans your workspace, works out who refers to whom, and draws it in seven views. It refreshes as you edit, and reports broken references in the Problems panel.
 
 ## Views
 
@@ -14,6 +14,7 @@ PluginMap scans your workspace, works out who refers to whom, and draws it in si
 | **Clusters** | Each plugin drawn as a box around its components |
 | **Radial** | The most connected components in the middle |
 | **Matrix** | A grid of who refers to whom; click a cell to jump to the line |
+| **Explore** | Pick one component and see only its connections as a Mermaid diagram. Click a box to continue from there |
 
 Click a node to see its details, what it uses and what uses it. Double-click to open the file. "Neighbours only" hides everything more than *n* steps away. You can also save a PNG or open the graph as a Mermaid diagram.
 

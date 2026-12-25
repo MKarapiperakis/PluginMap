@@ -4,6 +4,7 @@
 
   // @ts-ignore provided by VS Code
   const vscode = acquireVsCodeApi();
+  const ownScript = /** @type {HTMLScriptElement} */ (document.currentScript);
 
   const KINDS = {
     plugin: { label: 'Plugins', color: '#8b5cf6', shape: 'round-hexagon', size: 46 },
@@ -48,6 +49,11 @@
   let cy = null;
   /** @type {string | null} */
   let selected = null;
+  /** @type {Map<string, number>} */
+  let degree = new Map();
+  /** The Explore view while it is open. @type {any} */
+  let explore = null;
+  const exploreState = { id: null, dir: 'both', depth: 1, query: '', back: [] };
 
   const $ = (/** @type {string} */ id) => /** @type {HTMLElement} */ (document.getElementById(id));
 
@@ -93,7 +99,8 @@
       // Membership has its own switch, so the certainty filters leave it alone.
       (e.kind === 'contains' ? state.contains || state.view === 'clusters' : state.conf[e.confidence] !== false));
 
-    if (state.focusMode && selected && ids.has(selected)) {
+    // Explore follows connections itself.
+    if (state.focusMode && state.view !== 'explore' && selected && ids.has(selected)) {
       const fromScope = SCOPE_KINDS.has(byId.get(selected)?.kind);
       const walk = edges.filter(e => fromScope || e.kind !== 'contains');
       const keep = new Set([selected]);
@@ -269,13 +276,20 @@
     const empty = graph.nodes.length === 0;
     $('empty').hidden = !empty;
     const isMatrix = state.view === 'matrix';
-    $('cy').hidden = isMatrix || empty;
+    const isExplore = state.view === 'explore';
+    const noCanvas = isMatrix || isExplore;
+    $('cy').hidden = noCanvas || empty;
     $('matrix').hidden = !isMatrix || empty;
-    $('png').toggleAttribute('disabled', isMatrix);
-    $('fit').toggleAttribute('disabled', isMatrix);
+    $('explore').hidden = !isExplore || empty;
+    $('focusSection').hidden = isExplore;
+    $('png').toggleAttribute('disabled', noCanvas);
+    $('fit').toggleAttribute('disabled', noCanvas);
 
-    if (isMatrix) {
-      if (cy) { cy.destroy(); cy = null; }
+    if (noCanvas && cy) { cy.destroy(); cy = null; }
+    if (!isExplore && explore) { explore.dispose(); explore = null; }
+    if (isExplore) {
+      renderExplore();
+    } else if (isMatrix) {
       renderMatrix(nodes, edges);
     } else {
       renderGraph(nodes, edges, opts.keepPositions === true);
@@ -384,6 +398,41 @@
     box.append(h('table', {}, h('thead', {}, head), h('tbody', {}, body)));
   }
 
+  // ------------------------------------------------------------------ explore
+
+  /** @type {Promise<any> | undefined} */
+  let mermaidLoading;
+  /** Mermaid is large, so it is only loaded when Explore first draws something. */
+  function loadMermaid() {
+    mermaidLoading ??= new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.nonce = ownScript.nonce;
+      s.src = ownScript.dataset.mermaid || '';
+      // @ts-ignore global from mermaid.tiny.js
+      s.onload = () => resolve(window.mermaid);
+      s.onerror = () => { mermaidLoading = undefined; reject(new Error('Mermaid did not load')); };
+      document.head.append(s);
+    });
+    return mermaidLoading;
+  }
+
+  function renderExplore() {
+    if (explore) { explore.refresh(); return; }
+    // Arriving with a component already open in the details panel: start there.
+    if (selected) { exploreState.id = selected; }
+    // @ts-ignore global from explore.js
+    explore = window.createExplore($('explore'), {
+      h, kinds: KINDS, edgeColors: EDGE_COLORS, state: exploreState, visible, select,
+      node: id => byId.get(id),
+      degree: id => degree.get(id) || 0,
+      path: file => file || '',
+      selected: () => selected,
+      dark: () => ['vscode-dark', 'vscode-high-contrast'].some(c => document.body.classList.contains(c)) && !document.body.classList.contains('vscode-high-contrast-light'),
+      copy: text => vscode.postMessage({ type: 'copy', text }),
+      library: loadMermaid,
+    });
+  }
+
   // ------------------------------------------------------------------ details
 
   function showDetails() {
@@ -419,7 +468,7 @@
       n.description ? h('p', { class: 'desc' }, n.description) : null,
       h('div', { class: 'buttons' },
         n.file ? h('button', { onclick: () => openNode(n.id) }, 'Open file') : null,
-        h('button', { onclick: () => { state.focusMode = !state.focusMode; save(); render(); } }, state.focusMode ? 'Show everything' : 'Neighbours only')),
+        state.view === 'explore' ? null : h('button', { onclick: () => { state.focusMode = !state.focusMode; save(); render(); } }, state.focusMode ? 'Show everything' : 'Neighbours only')),
       meta.length ? h('dl', {}, meta.map(([k, v]) => [h('dt', {}, k), h('dd', {}, Array.isArray(v) ? v.join(', ') : String(v))])) : null,
       problems.length ? h('section', { class: 'problems' }, h('h3', {}, `Problems (${problems.length})`),
         h('ul', {}, problems.map(p => h('li', { class: p.severity },
@@ -446,12 +495,14 @@
 
   function select(id) {
     selected = id;
+    if (state.view === 'explore') { showDetails(); return; }
     if (state.focusMode || state.view === 'matrix') { render({ keepPositions: !state.focusMode }); return; }
     highlight();
     showDetails();
   }
 
   function centerOn(id) {
+    if (explore) { explore.focus(id); return; }
     if (!cy) { return; }
     const n = cy.getElementById(id);
     if (n.nonempty()) { cy.animate({ center: { eles: n }, duration: 250 }); }
@@ -484,7 +535,8 @@
     const hit = graph.nodes.find(n => n.name.toLowerCase() === q) || graph.nodes.find(n => n.name.toLowerCase().includes(q));
     if (!hit) { return; }
     if (state.kinds[hit.kind] === false) { state.kinds[hit.kind] = true; save(); buildFilters(); render(); }
-    select(hit.id);
+    // Explore shows the hit itself, so the details panel can stay closed.
+    if (!explore) { select(hit.id); }
     centerOn(hit.id);
   }
 
@@ -548,7 +600,10 @@
 
   new ResizeObserver(() => resizeSoon()).observe($('canvasWrap'));
   // VS Code changes the body class when the theme changes.
-  new MutationObserver(() => { if (cy) { cy.style(style()); } }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  new MutationObserver(() => {
+    if (cy) { cy.style(style()); }
+    if (explore) { explore.refresh(); }
+  }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 
   window.addEventListener('message', ev => {
     const m = ev.data;
@@ -556,14 +611,22 @@
       const first = graph.nodes.length === 0;
       graph = m.graph;
       byId = new Map(graph.nodes.map(n => [n.id, n]));
+      degree = new Map();
+      for (const e of graph.edges) {
+        if (e.kind === 'contains') { continue; }
+        degree.set(e.source, (degree.get(e.source) || 0) + 1);
+        degree.set(e.target, (degree.get(e.target) || 0) + 1);
+      }
       if (selected && !byId.has(selected)) { selected = null; }
+      if (!byId.has(exploreState.id)) { exploreState.id = null; }
+      exploreState.back = exploreState.back.filter(id => byId.has(id));
       buildFilters();
       render({ keepPositions: !first });
     } else if (m.type === 'focus') {
       const n = byId.get(m.id);
       if (!n) { return; }
       if (state.kinds[n.kind] === false) { state.kinds[n.kind] = true; save(); buildFilters(); }
-      selected = n.id;
+      if (!explore) { selected = n.id; }
       render({ keepPositions: true });
       centerOn(n.id);
     }

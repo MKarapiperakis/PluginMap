@@ -1,0 +1,48 @@
+/* The Explore view. The page provides --bg, --panel, --fg, --muted, --border, --accent, --on-accent and --hover. */
+.explore-host { position: relative; height: 100%; container-type: inline-size; }
+.explore-host .scratch { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; }
+.explore { display: grid; grid-template-columns: 250px minmax(0, 1fr); height: 100%; }
+.explore .picker { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); background: var(--panel); }
+.explore .picker input {
+  margin: 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+.explore .picklist { overflow: auto; padding: 0 8px 12px; }
+.explore .picklist h3 { margin: 10px 6px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.explore .picklist p { margin: 6px; color: var(--muted); }
+.explore .kind { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
+.explore .pick { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; border: 0; border-radius: 6px; background: none; color: var(--fg); text-align: left; }
+.explore .pick:hover { background: var(--hover); }
+.explore .pick[aria-current] { background: var(--hover); box-shadow: inset 3px 0 var(--accent); font-weight: 600; }
+.explore .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.explore .pick .t { flex: 1; }
+.explore .pick .count { font-size: 12px; font-weight: 400; color: var(--muted); }
+.explore .stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.explore .explorebar { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding: 12px 16px; }
+.explore .explorebar:empty { display: none; }
+.explore .explorebar .grow { flex: 1; }
+.explore .explorebar button:disabled { opacity: .4; cursor: default; }
+.explore .chosen { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.explore .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; background: var(--panel); }
+.explore .seg button { border: 0; border-radius: 0; background: none; padding: 4px 10px; color: var(--muted); }
+.explore .seg button:hover { color: var(--fg); }
+.explore .seg button + button { border-left: 1px solid var(--border); }
+.explore .seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.explore .seg button:focus-visible { outline-offset: -2px; }
+.explore .diagram { flex: 1; min-height: 0; overflow: auto; padding: 16px; display: flex; flex-direction: column; }
+.explore .diagram svg { display: block; flex: none; margin: auto; }
+.explore .diagram > p { text-align: center; color: var(--muted); }
+.explore .diagram > .message { padding: 44px; }
+/* Mermaid's own styles are scoped by id, so these need !important. */
+.explore .edgeLabel, .explore .edgeLabel p, .explore .labelBkg { background: var(--bg) !important; color: var(--muted) !important; }
+.explore .jump { cursor: pointer; }
+.explore .jump:hover, .explore .jump:focus-visible { filter: brightness(1.15) drop-shadow(0 0 5px var(--accent)); outline: none; }
+@container (max-width: 640px) {
+  .explore { grid-template-columns: 1fr; grid-template-rows: 200px minmax(0, 1fr); }
+  .explore .picker { border-right: 0; border-bottom: 1px solid var(--border); }
+}

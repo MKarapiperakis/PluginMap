@@ -7,6 +7,7 @@ type FromWebview =
   | { type: 'open'; file: string; line?: number }
   | { type: 'exportMermaid' }
   | { type: 'openReport' }
+  | { type: 'copy'; text: string }
   | { type: 'savePng'; data: string };
 
 /** The webview that draws the graph. One panel at a time. */
@@ -28,6 +29,7 @@ export class GraphPanel {
       localResourceRoots: [
         vscode.Uri.joinPath(extensionUri, 'media'),
         vscode.Uri.joinPath(extensionUri, 'node_modules', 'cytoscape', 'dist'),
+        vscode.Uri.joinPath(extensionUri, 'node_modules', '@mermaid-js', 'tiny', 'dist'),
       ],
     });
     GraphPanel.current = new GraphPanel(panel, extensionUri, service, focusId);
@@ -86,6 +88,10 @@ export class GraphPanel {
       case 'openReport':
         await vscode.commands.executeCommand('pluginmap.openReport');
         break;
+      case 'copy':
+        await vscode.env.clipboard.writeText(m.text);
+        vscode.window.setStatusBarMessage('PluginMap: Mermaid text copied', 3000);
+        break;
       case 'savePng': {
         const target = await vscode.window.showSaveDialog({
           filters: { 'PNG image': ['png'] },
@@ -107,12 +113,14 @@ export class GraphPanel {
     const nonce = crypto.randomBytes(16).toString('base64');
     const media = (f: string) => w.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', f));
     const cytoscape = w.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'node_modules', 'cytoscape', 'dist', 'cytoscape.min.js'));
+    const mermaid = w.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'node_modules', '@mermaid-js', 'tiny', 'dist', 'mermaid.tiny.js'));
     return /* html */ `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${w.cspSource} data:; style-src ${w.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="${media('explore.css')}">
 <link rel="stylesheet" href="${media('main.css')}">
 <title>PluginMap</title>
 </head>
@@ -125,6 +133,7 @@ export class GraphPanel {
     <button data-view="clusters" title="Components grouped inside their plugin">Clusters</button>
     <button data-view="radial" title="Most connected in the middle">Radial</button>
     <button data-view="matrix" title="Who refers to whom, as a grid">Matrix</button>
+    <button data-view="explore" title="Pick one component and see only its connections">Explore</button>
   </div>
   <input id="search" type="search" placeholder="Search…" aria-label="Search components">
   <div class="actions">
@@ -147,7 +156,7 @@ export class GraphPanel {
       <label><input type="checkbox" data-conf="mention"> <span class="line dotted"></span> Mentioned in text</label>
       <label><input type="checkbox" id="contains"> Plugin membership</label>
     </section>
-    <section>
+    <section id="focusSection">
       <h3>Focus</h3>
       <label><input type="checkbox" id="focusMode"> Only the selection's neighbours</label>
       <label>Depth <input type="range" id="depth" min="1" max="4" value="1"> <span id="depthValue">1</span></label>
@@ -160,12 +169,14 @@ export class GraphPanel {
   <div id="canvasWrap">
     <div id="cy"></div>
     <div id="matrix" hidden></div>
+    <div id="explore" hidden></div>
     <div id="empty" hidden>No Claude plugins, skills, agents or commands were found in this workspace.</div>
   </div>
   <aside id="details" hidden></aside>
 </div>
 <script nonce="${nonce}" src="${cytoscape}"></script>
-<script nonce="${nonce}" src="${media('main.js')}"></script>
+<script nonce="${nonce}" src="${media('explore.js')}"></script>
+<script nonce="${nonce}" src="${media('main.js')}" data-mermaid="${mermaid}"></script>
 </body>
 </html>`;
   }

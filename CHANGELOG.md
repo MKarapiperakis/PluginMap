@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Report: new **Explore** tab that shows the connections of one chosen component as a Mermaid diagram.
+- Graph and report: new **Explore** tab that shows the connections of one chosen component as a Mermaid diagram.
 - Scanner: hook matchers link to MCP servers, manifest paths can name single files, linked (symlinked) skill folders are found, `/name` links to skills, and paths such as `.claude/hooks/x.js` and `../../x.md` are recognised.
 - Scanner: no more false or repeated "does not exist" warnings for plugin paths, ordinary docs are not listed as commands, an unknown `plugin:` prefix no longer matches another plugin, and invalid `settings.json` is reported.
 - Graph and report: fixed stray "null" and "[object HTMLElement]" text in the details panel, and the "Declared" filter no longer hides plugin membership.

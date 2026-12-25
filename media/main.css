@@ -1,6 +1,13 @@
 :root {
   --border: var(--vscode-panel-border, #444);
   --muted: var(--vscode-descriptionForeground, #999);
+  /* used by explore.css */
+  --bg: var(--vscode-editor-background);
+  --panel: var(--vscode-sideBar-background, transparent);
+  --fg: var(--vscode-foreground);
+  --accent: var(--vscode-button-background);
+  --on-accent: var(--vscode-button-foreground);
+  --hover: var(--vscode-list-hoverBackground);
 }
 
 * { box-sizing: border-box; }
@@ -89,8 +96,8 @@ section:first-child h3 { margin-top: 4px; }
 .line.dotted { border-top-style: dotted; }
 
 #canvasWrap { position: relative; flex: 1; min-width: 0; }
-#cy, #matrix { position: absolute; inset: 0; }
-#cy[hidden], #matrix[hidden], #empty[hidden] { display: none; }
+#cy, #matrix, #explore { position: absolute; inset: 0; }
+#cy[hidden], #matrix[hidden], #explore[hidden], #empty[hidden] { display: none; }
 #empty { padding: 40px; color: var(--muted); text-align: center; }
 
 /* details */
@@ -115,7 +122,7 @@ button.link:hover { text-decoration: underline; background: none; }
 
 ul.edges, .problems ul { list-style: none; padding: 0; margin: 0; }
 ul.edges li { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
-ul.edges li .link { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+ul.edges li button.link { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tag { font-size: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 0 6px; color: var(--muted); white-space: nowrap; }
 .tag.link { border-style: dashed; }
 .tag.mention { border-style: dotted; }
