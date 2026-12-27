@@ -4,6 +4,8 @@ See how the pieces of a Claude Code plugin connect: skills, agents, slash comman
 
 PluginMap scans your workspace, works out who refers to whom, and draws it in seven views. It refreshes as you edit, and reports broken references in the Problems panel.
 
+![Radial view of a demo project, with its skills, agents, commands and hooks around the centre](media/screenshots/vscode-radial.png)
+
 ## Views
 
 | View | Best for |
@@ -17,6 +19,16 @@ PluginMap scans your workspace, works out who refers to whom, and draws it in se
 | **Explore** | Pick one component and see only its connections as a Mermaid diagram. Click a box to continue from there |
 
 Click a node to see its details, what it uses and what uses it. Double-click to open the file. "Neighbours only" hides everything more than *n* steps away. You can also save a PNG or open the graph as a Mermaid diagram.
+
+**Explore** shows one component with everything it uses and everything that uses it:
+
+![Explore view of the code-reviewer agent and its connections](media/screenshots/vscode-explore.png)
+
+**Neighbours only** narrows the graph to the selected component. Raise the depth to see further:
+
+| Depth 1 | Depth 2 |
+|---|---|
+| ![The build command and its direct connections](media/screenshots/vscode-neighbours-depth-1.png) | ![The build command and everything within two steps](media/screenshots/vscode-neighbours-depth-2.png) |
 
 The **PluginMap** sidebar lists every plugin's components, each with *Uses* and *Used by* lists.
 
@@ -34,6 +46,14 @@ Right-click any folder in the Explorer and choose **Open Interactive Report in B
 | **Sunburst** | Plugin → kind → component, sized by how connected each one is |
 | **3D** | A rotating 3D graph with particles showing each connection's direction |
 | **Connections** | A sortable, searchable table with the evidence and the line it came from |
+
+**Overview**
+
+![Report overview with counts, charts and the most connected components](media/screenshots/report-overview.png)
+
+**Flow**, with one agent highlighted
+
+![Flow diagram highlighting what the code-reviewer agent connects to](media/screenshots/report-flow.png)
 
 The report updates while you edit, and **Open in VS Code** jumps to the file. The server only answers on 127.0.0.1, and only to URLs that carry a random token. It will only open files that are part of the graph. Stop it with **PluginMap: Stop Report Server**.
 

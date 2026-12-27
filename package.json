@@ -2,12 +2,13 @@
   "name": "pluginmap",
   "displayName": "PluginMap",
   "description": "See how the skills, agents, commands, hooks, MCP servers and rules of a Claude Code plugin connect, in several interactive views.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "MKarapiperakis",
+  "icon": "media/icon.png",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/MKarapiperakis/skills-graph.git"
+    "url": "https://github.com/MKarapiperakis/PluginMap.git"
   },
   "engines": {
     "vscode": "^1.90.0"

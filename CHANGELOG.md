@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Graph and report: new **Explore** tab that shows the connections of one chosen component as a Mermaid diagram.
 - Scanner: hook matchers link to MCP servers, manifest paths can name single files, linked (symlinked) skill folders are found, `/name` links to skills, and paths such as `.claude/hooks/x.js` and `../../x.md` are recognised.
