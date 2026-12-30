@@ -21,6 +21,15 @@ export const DEFAULT_IGNORE = ['node_modules', '.git', 'out', 'dist', '.vscode-t
 
 /** Agents that ship with Claude Code; referring to them is not an error. */
 const BUILT_IN_AGENTS = new Set(['explore', 'plan', 'general-purpose', 'statusline-setup', 'claude-code-guide']);
+/** "plugin:name". The last character is not punctuation, which would end the sentence instead. */
+const PREFIXED = /^([a-z][\w-]*):((?:[\w-]+:)*[\w-]*\w)$/i;
+/** Words that come before a colon in ordinary text and are not plugin names. */
+const NOT_A_PLUGIN = new Set([
+  'skill', 'skills', 'agent', 'agents', 'subagent', 'subagents', 'command', 'commands', 'plugin', 'tool', 'tools',
+  'name', 'type', 'model', 'description', 'note', 'todo', 'example', 'http', 'https', 'file', 'node', 'npm', 'localhost',
+]);
+type ExternalType = 'skill' | 'agent' | 'command';
+const EXTERNAL_EDGE: Record<ExternalType, EdgeKind> = { skill: 'uses-skill', agent: 'delegates', command: 'invokes' };
 const SCRIPT_EXT = new Set(['.sh', '.bash', '.zsh', '.py', '.js', '.mjs', '.cjs', '.ts', '.ps1', '.rb', '.go']);
 
 type ScopeKind = 'plugin' | 'project' | 'user' | 'folder';
@@ -103,7 +112,8 @@ class GraphBuilder {
 
     const counts = new Map<string, number>();
     for (const p of this.problems) {
-      if (p.nodeId) { counts.set(p.nodeId, (counts.get(p.nodeId) ?? 0) + 1); }
+      // A note about another plugin is not something to fix, so it does not mark the component.
+      if (p.nodeId && p.code !== 'external-reference') { counts.set(p.nodeId, (counts.get(p.nodeId) ?? 0) + 1); }
     }
     for (const n of this.nodes.values()) {
       const c = counts.get(n.id);
@@ -486,6 +496,50 @@ class GraphBuilder {
     return named(name.slice(colon + 1)).find(n => this.scopeName(n) === name.slice(0, colon));
   }
 
+  /**
+   * The node for "plugin:name" when that plugin is not in the workspace.
+   * Undefined for names without a prefix, and when the prefix is known here:
+   * then the name is more likely a mistake.
+   */
+  private externalNode(ref: string, type: ExternalType): GraphNode | undefined {
+    const name = ref.trim().replace(/^["'`]|["'`]$/g, '');
+    const m = PREFIXED.exec(name);
+    if (!m) { return undefined; }
+    const plugin = m[1].toLowerCase();
+    if (NOT_A_PLUGIN.has(plugin) || this.localPrefixes().has(plugin)) { return undefined; }
+    const id = `external:${name.toLowerCase()}`;
+    return this.nodes.get(id) ?? this.addNode({
+      id, kind: 'external', name, description: `From the plugin "${m[1]}", which is not in this workspace`,
+      meta: { type, plugin: m[1] },
+    });
+  }
+
+  private prefixes?: Set<string>;
+
+  /** Plugins in the workspace, and folders of commands ("front" in "front:test"). */
+  private localPrefixes(): Set<string> {
+    if (!this.prefixes) {
+      this.prefixes = new Set(this.scopes.map(s => s.name.toLowerCase()));
+      for (const n of this.nodes.values()) {
+        if (n.kind === 'command' && n.name.includes(':')) { this.prefixes.add(n.name.split(':')[0].toLowerCase()); }
+      }
+    }
+    return this.prefixes;
+  }
+
+  /** Connects a component to something in another plugin. False when ref is not external. */
+  private linkExternal(node: GraphNode, ref: string, type: ExternalType, confidence: Confidence, evidence: string, line?: number): boolean {
+    const target = this.externalNode(ref, type);
+    if (!target) { return false; }
+    // Keep one type per component: "/plugin:name" can be a skill as well as a command.
+    this.addEdge(node.id, target.id, EXTERNAL_EDGE[target.meta.type as ExternalType], confidence, evidence, node.file, line);
+    return true;
+  }
+
+  private externalNote(ref: string, node: GraphNode, line?: number): void {
+    this.problem('info', 'external-reference', `"${ref}" is from a plugin that is not in this workspace, so it could not be checked`, node.file, line, node.id);
+  }
+
   private scopeName(n: GraphNode): string | undefined {
     return this.scopeById.get(n.scopeId ?? '')?.name;
   }
@@ -526,6 +580,7 @@ class GraphBuilder {
         const line = frontmatterKeyLine(parsed, 'skills');
         const target = this.resolve('skill', ref, scope);
         if (target) { this.addEdge(node.id, target.id, 'uses-skill', 'declared', `skills: ${ref}`, file, line); }
+        else if (this.linkExternal(node, ref, 'skill', 'declared', `skills: ${ref}`, line)) { this.externalNote(ref, node, line); }
         else { this.problem('error', 'unknown-skill', `Unknown skill "${ref}" in "skills"`, file, line, node.id); }
       }
 
@@ -548,6 +603,7 @@ class GraphBuilder {
         const line = frontmatterKeyLine(parsed, 'agent');
         const target = this.resolve('agent', agentRef, scope);
         if (target) { this.addEdge(node.id, target.id, 'delegates', 'declared', `agent: ${agentRef}`, file, line); }
+        else if (this.linkExternal(node, agentRef, 'agent', 'declared', `agent: ${agentRef}`, line)) { this.externalNote(agentRef, node, line); }
         else if (!BUILT_IN_AGENTS.has(agentRef.toLowerCase())) {
           this.problem('warning', 'unknown-agent', `Unknown agent "${agentRef}" in "agent"`, file, line, node.id);
         }
@@ -634,6 +690,9 @@ class GraphBuilder {
       const target = this.resolve('command', m[2], scope) ?? this.resolve('skill', m[2], scope);
       if (target && target.id !== node.id) {
         this.addEdge(node.id, target.id, this.kindOfEdgeTo(target.id), 'link', `/${m[2]}`, file, lineAt(m.index! + m[1].length));
+      } else if (!target && isMarkdown && !inFence(m.index!)) {
+        // Shell code has similar text, such as "docker run -v /data:cached".
+        this.linkExternal(node, m[2], 'command', 'link', `/${m[2]}`, lineAt(m.index! + m[1].length));
       }
     }
 
@@ -641,6 +700,7 @@ class GraphBuilder {
     for (const m of text.matchAll(/subagent_type["'\s]*[:=]\s*["']([\w:.-]+)["']/g)) {
       const target = this.resolve('agent', m[1], scope);
       if (target) { this.addEdge(node.id, target.id, 'delegates', 'link', m[0], file, lineAt(m.index!)); }
+      else if (this.linkExternal(node, m[1], 'agent', 'link', m[0], lineAt(m.index!))) { this.externalNote(m[1], node, lineAt(m.index!)); }
       else if (!BUILT_IN_AGENTS.has(m[1].toLowerCase())) {
         this.problem('warning', 'unknown-agent', `Unknown agent "${m[1]}" in subagent_type`, file, lineAt(m.index!), node.id);
       }
@@ -663,6 +723,19 @@ class GraphBuilder {
           if (!target || target.id === node.id) { continue; }
           this.addEdge(node.id, target.id, p.kind === 'skill' ? 'uses-skill' : 'delegates', 'mention', lt, file, lineAt(m.index!));
           break; // one mention per target is enough
+        }
+      }
+      // plugin:name from another plugin. Plenty of ordinary text looks like
+      // this, so the line must also say "skill" or "agent" outside the name.
+      if (isMarkdown) {
+        const prefixed = /(?<![\w\/\\.:@$-])[a-z][\w-]*(?::[\w-]+)*:[a-z][\w-]*\w(?![\w\/\\:-]|\.\w)/gi;
+        for (const m of text.matchAll(prefixed)) {
+          if (inFence(m.index!) || this.resolve('skill', m[0], scope) || this.resolve('agent', m[0], scope) || this.resolve('command', m[0], scope)) { continue; }
+          const lt = lineText(m.index!);
+          const words = lt.replace(prefixed, ' ');
+          const agent = /\b(sub)?agents?\b/i.test(words);
+          if (!agent && !/\bskills?\b/i.test(words)) { continue; }
+          this.linkExternal(node, m[0], agent ? 'agent' : 'skill', 'mention', lt, lineAt(m.index!));
         }
       }
     }

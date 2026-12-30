@@ -72,12 +72,16 @@ The report updates while you edit, and **Open in VS Code** jumps to the file. Th
 | `[text](path)`, `@path` imports, `${CLAUDE_PLUGIN_ROOT}/…`, relative paths that exist | → file, script or component (link) |
 | `mcp__server__tool` in text | → MCP server (mention) |
 | A skill or agent's name in plain text | → skill or agent (mention) |
+| `other-plugin:name` in any of these places | → external component, when that plugin is not in your workspace |
 
 Lines are **solid** when declared, **dashed** for explicit links and **dotted** for names mentioned in text. Mentions are a best guess: one-word names such as `review` only count when the same line also says "skill" or "agent".
+
+**External** components are drawn faded with a dashed outline. PluginMap cannot see the other plugin, so it cannot tell whether the name is right. In plain text, the same line must also say "skill" or "agent".
 
 ### Problems it reports
 
 - Unknown skills, agents or MCP servers in frontmatter
+- Names from plugins outside the workspace, in frontmatter or `subagent_type` (as information)
 - Broken links, `@imports` and `${CLAUDE_PLUGIN_ROOT}` paths
 - Invalid YAML frontmatter or JSON config
 - Skills and agents without a `description`, and skill names that differ from their folder

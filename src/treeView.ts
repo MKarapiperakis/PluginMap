@@ -10,11 +10,11 @@ type Item =
 
 const ICONS: Record<NodeKind, string> = {
   plugin: 'extensions', project: 'folder-library', skill: 'lightbulb', agent: 'hubot', command: 'terminal',
-  hook: 'zap', mcp: 'plug', rule: 'law', file: 'file', tool: 'tools',
+  hook: 'zap', mcp: 'plug', rule: 'law', file: 'file', tool: 'tools', external: 'link-external',
 };
 const PLURAL: Record<NodeKind, string> = {
   plugin: 'Plugins', project: 'Projects', skill: 'Skills', agent: 'Agents', command: 'Commands',
-  hook: 'Hooks', mcp: 'MCP servers', rule: 'Rules & memory', file: 'Files', tool: 'Tools',
+  hook: 'Hooks', mcp: 'MCP servers', rule: 'Rules & memory', file: 'Files', tool: 'Tools', external: 'External',
 };
 
 /** Sidebar tree: plugin > kind > component > uses / used by. */

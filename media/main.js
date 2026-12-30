@@ -17,6 +17,7 @@
     rule: { label: 'Rules & memory', color: '#94a3b8', shape: 'rectangle', size: 28 },
     file: { label: 'Files', color: '#a8a29e', shape: 'round-rectangle', size: 20 },
     tool: { label: 'Tools', color: '#ec4899', shape: 'round-triangle', size: 22 },
+    external: { label: 'External', color: '#64748b', shape: 'ellipse', size: 28 },
   };
   const KIND_ORDER = Object.keys(KINDS);
   const EDGE_COLORS = {
@@ -160,6 +161,7 @@
           'text-outline-color': c.bg, 'text-outline-width': 2, 'border-width': 0,
         },
       },
+      { selector: 'node[kind = "external"]', style: { 'background-opacity': 0.25, 'border-width': 2, 'border-style': 'dashed', 'border-color': 'data(color)' } },
       { selector: 'node[problems > 0]', style: { 'border-width': 3, 'border-color': c.error } },
       {
         selector: 'node:parent', style: {
@@ -480,7 +482,7 @@
   }
 
   function updateStats(nodes, edges) {
-    const components = graph.nodes.filter(n => !SCOPE_KINDS.has(n.kind) && n.kind !== 'tool' && n.kind !== 'file').length;
+    const components = graph.nodes.filter(n => !SCOPE_KINDS.has(n.kind) && n.kind !== 'tool' && n.kind !== 'file' && n.kind !== 'external').length;
     const connections = graph.edges.filter(e => e.kind !== 'contains').length;
     const count = sev => graph.problems.filter(p => p.severity === sev).length;
     $('stats').replaceChildren(

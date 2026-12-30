@@ -8,7 +8,7 @@ export interface MermaidOptions {
 
 const COLORS: Record<NodeKind, string> = {
   plugin: '#8b5cf6', project: '#8b5cf6', skill: '#22c55e', agent: '#3b82f6', command: '#f59e0b',
-  hook: '#ef4444', mcp: '#06b6d4', rule: '#a3a3a3', file: '#78716c', tool: '#ec4899',
+  hook: '#ef4444', mcp: '#06b6d4', rule: '#a3a3a3', file: '#78716c', tool: '#ec4899', external: '#64748b',
 };
 
 /** Builds a Mermaid flowchart with one subgraph per plugin or project. */
@@ -50,7 +50,7 @@ export function toMermaid(graph: Graph, options: MermaidOptions = {}): string {
 
   const used = new Set(kept.map(n => n.kind));
   for (const k of used) {
-    lines.push(`  classDef ${k} fill:${COLORS[k]}22,stroke:${COLORS[k]},stroke-width:2px`);
+    lines.push(`  classDef ${k} fill:${COLORS[k]}22,stroke:${COLORS[k]},stroke-width:2px${k === 'external' ? ',stroke-dasharray:4 3' : ''}`);
     const members = kept.filter(n => n.kind === k).map(n => mid(n.id));
     if (members.length) { lines.push(`  class ${members.join(',')} ${k}`); }
   }

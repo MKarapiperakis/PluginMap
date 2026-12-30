@@ -13,6 +13,7 @@
     rule: { label: 'Rules & memory', color: '#94a3b8', symbol: 'rect' },
     file: { label: 'Files', color: '#a8a29e', symbol: 'circle' },
     tool: { label: 'Tools', color: '#ec4899', symbol: 'pin' },
+    external: { label: 'External', color: '#64748b', symbol: 'circle' },
   };
   const KIND_ORDER = Object.keys(KINDS);
   const EDGE_COLORS = {
@@ -23,7 +24,7 @@
   const SCOPE = new Set(['plugin', 'project']);
   const HIDDEN_META = new Set(['declaredName', 'problems', 'dir', 'scopeKind', 'relPath', 'commands']);
   /** Left-to-right order in the Flow view. */
-  const RANK = { rule: 0, command: 1, hook: 1, agent: 2, skill: 3, mcp: 4, tool: 4, file: 4 };
+  const RANK = { rule: 0, command: 1, hook: 1, agent: 2, skill: 3, mcp: 4, tool: 4, file: 4, external: 4 };
 
   const state = {
     tab: location.hash.slice(1) || localStorage.getItem('pluginmap-tab') || 'overview',
@@ -355,7 +356,8 @@
         return {
           id: n.id, name: n.name, category: cat.get(n.kind), value: d, symbol: kindOf(n.kind).symbol,
           symbolSize: SCOPE.has(n.kind) ? 34 : Math.min(46, 12 + Math.sqrt(d) * 7),
-          itemStyle: n.meta && n.meta.problems ? { borderColor: error, borderWidth: 2 } : undefined,
+          itemStyle: n.meta && n.meta.problems ? { borderColor: error, borderWidth: 2 }
+            : n.kind === 'external' ? { opacity: 0.6, borderColor: cssVar('--fg'), borderWidth: 1.5, borderType: 'dashed' } : undefined,
           label: { show: circular || d > 0 || SCOPE.has(n.kind) || nodes.length < 60 },
         };
       }),
@@ -452,7 +454,7 @@
     }
     const used = new Set(forward.flatMap(e => [e.source, e.target]));
     const el = h('div', { class: 'chart' });
-    view.append(el, hint('Left to right: rules & commands → agents → skills → servers, tools & files. Connections that point backwards or sideways are left out here.'));
+    view.append(el, hint('Left to right: rules & commands → agents → skills → servers, tools, files & external. Connections that point backwards or sideways are left out here.'));
     const c = makeChart(el);
     const fg = cssVar('--fg');
     c.chart.setOption({

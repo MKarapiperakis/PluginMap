@@ -111,8 +111,58 @@ test('an unknown plugin prefix does not match another plugin', () => {
     'commands/front/test.md': '---\ndescription: d\n---\n',
     'commands/run.md': '---\ndescription: d\n---\nTry /front:test',
   });
-  assert.deepEqual(codes(g, 'unknown-skill'), ['Unknown skill "ghost:other-skill" in "skills"']);
-  assert.deepEqual(edges(g).sort(), ['good > uses-skill > other-skill (declared)', 'run > invokes > front:test (link)']);
+  assert.deepEqual(codes(g, 'unknown-skill'), []);
+  assert.deepEqual(edges(g).sort(), ['bad > uses-skill > ghost:other-skill (declared)', 'good > uses-skill > other-skill (declared)', 'run > invokes > front:test (link)']);
+});
+
+test('names from a plugin outside the workspace become external nodes', () => {
+  const g = build({
+    '.claude/skills/audit/SKILL.md': md('audit', 'Hand over to the external agent `ecc:security-reviewer`.\nThen run /ecc:report.'),
+    '.claude/skills/run-it/SKILL.md': md('run-it', 'subagent_type: "ecc:security-reviewer"', 'agent: ecc:planner\n'),
+    '.claude/agents/helper.md': md('helper', '', 'skills: ecc:tdd\n'),
+  });
+  assert.deepEqual(names(g, 'external'), ['ecc:planner', 'ecc:report', 'ecc:security-reviewer', 'ecc:tdd']);
+  assert.deepEqual(edges(g).sort(), [
+    'audit > delegates > ecc:security-reviewer (mention)',
+    'audit > invokes > ecc:report (link)',
+    'helper > uses-skill > ecc:tdd (declared)',
+    'run-it > delegates > ecc:planner (declared)',
+    'run-it > delegates > ecc:security-reviewer (link)',
+  ]);
+  assert.equal(codes(g, 'external-reference').length, 3);
+  assert.deepEqual(g.problems.filter(p => p.severity !== 'info'), []);
+  assert.equal(g.nodes.find(n => n.name === 'helper')?.meta.problems, 1, 'only the orphan note counts');
+});
+
+test('an external name never links to a local component with the same name', () => {
+  const g = build({
+    '.claude/agents/security-reviewer.md': md('security-reviewer'),
+    '.claude/skills/audit/SKILL.md': md('audit', 'Ask the agent ecc:security-reviewer.'),
+  });
+  assert.deepEqual(edges(g), ['audit > delegates > ecc:security-reviewer (mention)']);
+});
+
+test('an unknown name in a plugin or command folder of the workspace is still a mistake', () => {
+  const g = build({
+    [PLUGIN]: manifest(),
+    'commands/front/test.md': '---\ndescription: d\n---\n',
+    'agents/one.md': md('one', 'subagent_type: "plug:gone"\nTry /front:tset with the agent plug:lost', 'skills: plug:nope, nope\n'),
+  });
+  assert.deepEqual(names(g, 'external'), []);
+  assert.equal(codes(g, 'unknown-skill').length, 2);
+  assert.equal(codes(g, 'unknown-agent').length, 1);
+});
+
+test('ordinary text with a colon is not an external name', () => {
+  const g = build({
+    '.claude/skills/audit/SKILL.md': md('audit', [
+      'The agent calls localhost:3000, http://a.b/c:d and node:fs.', 'Use skill:gone or agent:gone here.',
+      'Set ratio:high for this.', 'The agent opens src/a:b/c and x:y.md.',
+      '```', 'docker run -v /data:cached # agent image:latest', '```',
+    ].join('\n')),
+    '.claude/settings.json': JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'docker run -v /data:cached agent:x img:latest' }] }] } }),
+  });
+  assert.deepEqual(names(g, 'external'), []);
 });
 
 test('a "skill:" label in text is not a plugin prefix', () => {
