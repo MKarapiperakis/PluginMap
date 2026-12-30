@@ -89,7 +89,7 @@ Lines are **solid** when declared, **dashed** for explicit links and **dotted** 
 
 ## Where it looks
 
-- Plugins: any folder with `.claude-plugin/plugin.json`, including custom `skills`, `agents`, `commands`, `hooks` and `mcpServers` paths in the manifest
+- Plugins: any folder with `.claude-plugin/plugin.json`, including custom `skills`, `agents`, `commands`, `hooks` and `mcpServers` paths in the manifest, and its `rules/` folder
 - Project config: `.claude/` (skills, agents, commands, rules, `settings.json` hooks) plus `CLAUDE.md` and `.mcp.json`
 - Loose `SKILL.md` files and `agents/` folders
 - Optionally your personal `~/.claude` (setting `pluginmap.includeUserConfig`)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Scanner: Markdown files in a plugin's `rules/` folder are now shown as rules, with their connections. Before, only `.claude/rules/` was read.
+
 ## 0.3.0
 
 - Graph and report: skills, agents and commands from a plugin outside the workspace, such as `ecc:security-reviewer`, are shown as **External** components.

@@ -232,6 +232,11 @@ class GraphBuilder {
     for (const d of [path.join(dir, 'agents'), ...extra('agents')]) { this.collectMarkdown(scope, 'agent', d); }
     for (const d of [path.join(dir, 'commands'), ...extra('commands')]) { this.collectMarkdown(scope, 'command', d); }
 
+    // Not loaded by Claude Code itself, but plugins keep rules here for their skills to read.
+    for (const f of listMarkdown(path.join(dir, 'rules'))) {
+      this.addMarkdown(scope, 'rule', f, path.relative(dir, f).replace(/\\/g, '/'));
+    }
+
     this.collectHooksFile(scope, path.join(dir, 'hooks', 'hooks.json'), dir);
     if (typeof manifest.hooks === 'string' || Array.isArray(manifest.hooks)) {
       for (const p of extra('hooks')) { this.collectHooksFile(scope, p, dir); }

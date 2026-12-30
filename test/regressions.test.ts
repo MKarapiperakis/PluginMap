@@ -134,6 +134,25 @@ test('names from a plugin outside the workspace become external nodes', () => {
   assert.equal(g.nodes.find(n => n.name === 'helper')?.meta.problems, 1, 'only the orphan note counts');
 });
 
+test('rules in a plugin are scanned, including names in a table', () => {
+  const g = build({
+    [PLUGIN]: manifest(),
+    'rules/ecc.md': [
+      '| skill | ECC part | What for |', '|---|---|---|',
+      '| `review-changes` | agent `ecc:security-reviewer` | when the diff touches auth |',
+      '| `fix-bug`, `implement-task` | skill `ecc:tdd-workflow` | the order "failing test first" |',
+    ].join('\n'),
+    'skills/review-changes/SKILL.md': md('review-changes', 'Follow [the rules](../../rules/ecc.md).'),
+  });
+  assert.deepEqual(names(g, 'rule'), ['rules/ecc.md']);
+  assert.deepEqual(edges(g).sort(), [
+    'review-changes > references > rules/ecc.md (link)',
+    'rules/ecc.md > delegates > ecc:security-reviewer (mention)',
+    'rules/ecc.md > uses-skill > ecc:tdd-workflow (mention)',
+    'rules/ecc.md > uses-skill > review-changes (mention)',
+  ]);
+});
+
 test('an external name never links to a local component with the same name', () => {
   const g = build({
     '.claude/agents/security-reviewer.md': md('security-reviewer'),
