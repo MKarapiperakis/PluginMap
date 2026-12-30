@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - Graph and report: skills, agents and commands from a plugin outside the workspace, such as `ecc:security-reviewer`, are shown as **External** components.
 - Scanner: such names in `skills:`, `agent:` and `subagent_type` are now a note instead of an error or warning. A wrong name in a plugin that is in the workspace is still reported.
