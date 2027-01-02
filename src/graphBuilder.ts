@@ -84,6 +84,8 @@ class GraphBuilder {
   /** File path key -> node id, for every component that is a file. */
   private readonly fileToNode = new Map<string, string>();
   private readonly claimed = new Set<string>();
+  /** Files in a default folder that the manifest replaces. The walk must not add them as loose files. */
+  private readonly replaced = new Set<string>();
   /** Real paths of components reached through a symbolic link, so the walk does not add them again. */
   private readonly linked = new Set<string>();
   /** Hook and MCP files already read, per scope. A manifest may name the default file again. */
@@ -247,13 +249,18 @@ class GraphBuilder {
     }
 
     const extra = (k: string) => splitPaths(manifest[k]).map(p => path.resolve(dir, p));
+    // These keys replace the default folder. "skills" adds to it, and hooks and servers are merged.
+    const replacing = (k: string, folder: string) => (manifest[k] === undefined ? [path.join(dir, folder)] : extra(k));
     for (const d of [path.join(dir, 'skills'), ...extra('skills')]) { this.collectSkills(scope, d); }
-    for (const d of [path.join(dir, 'agents'), ...extra('agents')]) { this.collectMarkdown(scope, 'agent', d); }
+    for (const d of replacing('agents', 'agents')) { this.collectMarkdown(scope, 'agent', d); }
     const inlineCommands = asObject(manifest.commands);
     if (inlineCommands) { this.collectInlineCommands(scope, inlineCommands, manifestFile, text, dir); }
-    for (const d of [path.join(dir, 'commands'), ...extra('commands')]) { this.collectMarkdown(scope, 'command', d); }
-    for (const d of [path.join(dir, 'output-styles'), ...extra('outputStyles')]) { this.collectMarkdown(scope, 'style', d); }
-    for (const d of [path.join(dir, 'workflows'), ...extra('workflows')]) { this.collectWorkflows(scope, d); }
+    for (const d of replacing('commands', 'commands')) { this.collectMarkdown(scope, 'command', d); }
+    for (const d of replacing('outputStyles', 'output-styles')) { this.collectMarkdown(scope, 'style', d); }
+    for (const d of replacing('workflows', 'workflows')) { this.collectWorkflows(scope, d); }
+    for (const [k, folder, ext] of [['agents', 'agents', '.md'], ['commands', 'commands', '.md'], ['outputStyles', 'output-styles', '.md'], ['workflows', 'workflows', '.js']]) {
+      if (manifest[k] !== undefined) { this.noteReplaced(scope, k, folder, listFiles(path.join(dir, folder), ext), manifestFile, text); }
+    }
 
     // Not loaded by Claude Code itself, but plugins keep rules here for their skills to read.
     for (const f of listMarkdown(path.join(dir, 'rules'))) {
@@ -280,9 +287,11 @@ class GraphBuilder {
 
     // Older plugins have "monitors" at the top level.
     const monitors = asObject(manifest.experimental)?.monitors ?? manifest.monitors;
-    this.collectMonitorsFile(scope, path.join(dir, 'monitors', 'monitors.json'), dir);
-    if (typeof monitors === 'string') { this.collectMonitorsFile(scope, path.resolve(dir, monitors), dir); }
+    const defaultMonitors = path.join(dir, 'monitors', 'monitors.json');
+    if (monitors === undefined) { this.collectMonitorsFile(scope, defaultMonitors, dir); }
+    else if (typeof monitors === 'string') { this.collectMonitorsFile(scope, path.resolve(dir, monitors), dir); }
     else if (Array.isArray(monitors)) { this.collectMonitors(scope, monitors, manifestFile, text, dir, 'monitors'); }
+    if (monitors !== undefined && isFile(defaultMonitors)) { this.noteReplaced(scope, 'monitors', 'monitors', [defaultMonitors], manifestFile, text); }
 
     for (const d of Array.isArray(manifest.dependencies) ? manifest.dependencies as unknown[] : []) {
       const raw = typeof d === 'string' ? d : asObject(d)?.name;
@@ -467,8 +476,18 @@ class GraphBuilder {
     return node;
   }
 
+  /** Says which files in a default folder are not loaded because the manifest sets the key instead. */
+  private noteReplaced(scope: Scope, manifestKey: string, folder: string, files: string[], manifestFile: string, text: string): void {
+    const unused = files.filter(f => !this.isClaimed(f));
+    if (!unused.length) { return; } // the manifest names the same files
+    for (const f of unused) { this.replaced.add(key(f)).add(key(realPath(f))); }
+    this.problem('info', 'default-folder-ignored',
+      `Claude Code ignores ${unused.length} file${unused.length > 1 ? 's' : ''} in the default "${folder}/" folder, because plugin.json sets "${manifestKey}"`,
+      manifestFile, lineOf(text, `"${manifestKey}"`), scope.nodeId);
+  }
+
   private isClaimed(file: string): boolean {
-    return this.claimed.has(key(file)) || this.linked.has(key(file));
+    return this.claimed.has(key(file)) || this.replaced.has(key(file)) || this.linked.has(key(file));
   }
 
   /** True the first time a scope reads a config file. */

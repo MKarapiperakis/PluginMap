@@ -437,3 +437,33 @@ test('hooks and MCP servers may mix paths and objects', () => {
   assert.deepEqual(g.nodes.filter(n => n.kind === 'hook').map(n => n.description).sort(), ['echo file', 'echo one', 'echo two']);
   assert.deepEqual(names(g, 'mcp'), ['one', 'two']);
 });
+
+test('manifest paths replace the default folder, except for skills', () => {
+  const meta = (name: string) => `export const meta = {\n  name: '${name}',\n}`;
+  const monitor = (name: string) => [{ name, command: 'x', description: 'd' }];
+  const g = build({
+    [PLUGIN]: manifest({
+      commands: ['./extra/'], agents: ['./more/new.md'], skills: './skills2/', outputStyles: './styles/', workflows: './flows/',
+      experimental: { monitors: monitor('new') },
+    }),
+    'commands/old.md': md('old'), 'commands/sub/agents/old.md': md('old'), 'extra/new.md': md('new'),
+    'agents/old.md': md('old'), 'more/new.md': md('new'),
+    'skills/one/SKILL.md': md('one'), 'skills2/two/SKILL.md': md('two'),
+    'output-styles/old.md': md('old'), 'styles/new.md': md('new'),
+    'workflows/old.js': meta('old'), 'flows/new.js': meta('new'),
+    'monitors/monitors.json': JSON.stringify(monitor('old')),
+  });
+  for (const kind of ['command', 'agent', 'style', 'workflow', 'monitor']) { assert.deepEqual(names(g, kind), ['new'], kind); }
+  assert.deepEqual(names(g, 'skill'), ['one', 'two']);
+  assert.equal(codes(g, 'default-folder-ignored').length, 5);
+  assert.deepEqual(g.problems.filter(p => p.severity !== 'info'), []);
+});
+
+test('a manifest that names the default folder ignores nothing', () => {
+  const g = build({ [PLUGIN]: manifest({ commands: ['./commands/', './extra/'] }), 'commands/a.md': md('a'), 'extra/b.md': md('b') });
+  assert.deepEqual(names(g, 'command'), ['a', 'b']);
+  assert.deepEqual(g.problems, []);
+  const one = build({ [PLUGIN]: manifest({ commands: './commands/a.md' }), 'commands/a.md': md('a'), 'commands/b.md': md('b') });
+  assert.deepEqual(names(one, 'command'), ['a']);
+  assert.match(codes(one, 'default-folder-ignored')[0], /ignores 1 file in the default "commands\/" folder/);
+});
