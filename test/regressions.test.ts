@@ -475,3 +475,23 @@ test('CLAUDE.md in a plugin is not loaded', () => {
   assert.deepEqual(codes(build({ [PLUGIN]: manifest(), 'CLAUDE.md': 'x', '.claude/settings.json': '{}' }), 'plugin-claude-md'), []);
   assert.deepEqual(codes(build({ '.claude/settings.json': '{}', 'CLAUDE.md': 'x' }), 'plugin-claude-md'), []);
 });
+
+test('invalid frontmatter is the only problem reported for a file', () => {
+  const bad = '---\nname: x\ndescription: a: b: c\n---\n';
+  const g = build({ '.claude/agents/x.md': bad, '.claude/skills/x/SKILL.md': bad, '.claude/commands/x.md': bad });
+  assert.deepEqual(g.problems.map(p => p.code), ['invalid-frontmatter', 'invalid-frontmatter', 'invalid-frontmatter']);
+});
+
+test('a double colon gets a suggestion when one colon would work', () => {
+  const g = build({
+    [PLUGIN]: manifest(), 'agents/one.md': md('one'),
+    'commands/go.md': md('go', 'subagent_type: "plug::one"\nsubagent_type: "plug::two"'),
+  });
+  assert.deepEqual(codes(g, 'unknown-agent'), ['Unknown agent "plug::one" in subagent_type. Did you mean "plug:one"?', 'Unknown agent "plug::two" in subagent_type']);
+});
+
+test('placeholder links are not broken links', () => {
+  const g = build({ '.claude/settings.json': '{}', 'CLAUDE.md': '[Title](URL) [a](YOUR_LINK) [b](README.md) [c](DOCS/x) [d](LICENSE)', LICENSE: '' });
+  assert.equal(codes(g, 'broken-link').length, 2);
+  assert.deepEqual(edges(g), ['CLAUDE.md > references > LICENSE (link)']);
+});

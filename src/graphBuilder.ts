@@ -466,6 +466,7 @@ class GraphBuilder {
 
     if (parsed.error) {
       this.problem('error', 'invalid-frontmatter', `Frontmatter is not valid YAML: ${parsed.error}`, file, line, id);
+      return node; // nothing could be read, so a missing name or description is not a second mistake
     }
     if (kind === 'skill' && !node.description) {
       this.problem('warning', 'missing-description', 'Skill has no "description"; Claude uses it to decide when to load the skill', file, 0, id);
@@ -684,6 +685,12 @@ class GraphBuilder {
     return named(name.slice(colon + 1)).find(n => this.scopeName(n) === name.slice(0, colon));
   }
 
+  /** A hint for a name that would work with a single colon. */
+  private suggestion(kind: NodeKind, ref: string, from: Scope): string {
+    const single = ref.replace(/::+/g, ':');
+    return single !== ref && this.resolve(kind, single, from) ? `. Did you mean "${single}"?` : '';
+  }
+
   /**
    * The node for "plugin:name" when that plugin is not in the workspace.
    * Undefined for names without a prefix, and when the prefix is known here:
@@ -772,7 +779,7 @@ class GraphBuilder {
       const target = this.resolve('skill', skill, scope);
       if (target) { this.addEdge(node.id, target.id, 'uses-skill', 'declared', evidence, node.file, node.line); }
       else if (this.linkExternal(node, skill, 'skill', 'declared', evidence, node.line)) { this.externalNote(skill, node, node.line); }
-      else { this.problem('error', 'unknown-skill', `Unknown skill "${skill}" in "when"`, node.file, node.line, node.id); }
+      else { this.problem('error', 'unknown-skill', `Unknown skill "${skill}" in "when"${this.suggestion('skill', skill, scope)}`, node.file, node.line, node.id); }
     }
     for (const d of this.dependencies) {
       const local = this.scopes.find(s => s.kind === 'plugin' && s.name === d.name);
@@ -790,7 +797,7 @@ class GraphBuilder {
         const target = this.resolve('skill', ref, scope);
         if (target) { this.addEdge(node.id, target.id, 'uses-skill', 'declared', `skills: ${ref}`, file, line); }
         else if (this.linkExternal(node, ref, 'skill', 'declared', `skills: ${ref}`, line)) { this.externalNote(ref, node, line); }
-        else { this.problem('error', 'unknown-skill', `Unknown skill "${ref}" in "skills"`, file, line, node.id); }
+        else { this.problem('error', 'unknown-skill', `Unknown skill "${ref}" in "skills"${this.suggestion('skill', ref, scope)}`, file, line, node.id); }
       }
 
       for (const field of ['tools', 'allowed-tools', 'allowedTools']) {
@@ -814,7 +821,7 @@ class GraphBuilder {
         if (target) { this.addEdge(node.id, target.id, 'delegates', 'declared', `agent: ${agentRef}`, file, line); }
         else if (this.linkExternal(node, agentRef, 'agent', 'declared', `agent: ${agentRef}`, line)) { this.externalNote(agentRef, node, line); }
         else if (!BUILT_IN_AGENTS.has(agentRef.toLowerCase())) {
-          this.problem('warning', 'unknown-agent', `Unknown agent "${agentRef}" in "agent"`, file, line, node.id);
+          this.problem('warning', 'unknown-agent', `Unknown agent "${agentRef}" in "agent"${this.suggestion('agent', agentRef, scope)}`, file, line, node.id);
         }
       }
     }
@@ -884,7 +891,8 @@ class GraphBuilder {
         if (!target) { continue; }
         const abs = path.resolve(baseDir, target);
         if (exists(abs)) { if (isFile(abs)) { linkFile(abs, m.index!, m[0]); } }
-        else if (!inCode(m.index!)) { this.problem('warning', 'broken-link', `Link target "${m[1]}" does not exist`, file, lineAt(m.index!), node.id); }
+        // One word in capitals, as in [Title](URL), is a placeholder in an example.
+        else if (!/^[A-Z][A-Z0-9_-]*$/.test(target) && !inCode(m.index!)) { this.problem('warning', 'broken-link', `Link target "${m[1]}" does not exist`, file, lineAt(m.index!), node.id); }
       }
       // @path imports (CLAUDE.md style). "@example.com" and "@types/node.js" look
       // the same, so only report a missing file when it is clearly meant as one.
@@ -924,7 +932,7 @@ class GraphBuilder {
       if (target) { this.addEdge(node.id, target.id, 'delegates', 'link', m[0], file, lineAt(m.index!)); }
       else if (this.linkExternal(node, m[1], 'agent', 'link', m[0], lineAt(m.index!))) { this.externalNote(m[1], node, lineAt(m.index!)); }
       else if (!BUILT_IN_AGENTS.has(m[1].toLowerCase())) {
-        this.problem('warning', 'unknown-agent', `Unknown agent "${m[1]}" in subagent_type`, file, lineAt(m.index!), node.id);
+        this.problem('warning', 'unknown-agent', `Unknown agent "${m[1]}" in subagent_type${this.suggestion('agent', m[1], scope)}`, file, lineAt(m.index!), node.id);
       }
     }
 
