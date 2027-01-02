@@ -49,6 +49,13 @@ interface MdComponent {
   scope: Scope;
 }
 
+interface MentionPattern {
+  kind: 'skill' | 'agent';
+  lowerName: string;
+  re: RegExp;
+  needsContext: boolean;
+}
+
 interface PendingText {
   node: GraphNode;
   text: string;
@@ -616,7 +623,7 @@ class GraphBuilder {
     }
   }
 
-  private mentionPatterns?: { kind: 'skill' | 'agent'; name: string; re: RegExp; needsContext: boolean }[];
+  private mentionPatterns?: MentionPattern[];
 
   private scanText(t: PendingText, isMarkdown: boolean): void {
     const { node, text, scope, baseDir } = t;
@@ -628,6 +635,7 @@ class GraphBuilder {
       const end = text.indexOf('\n', offset);
       return text.slice(start, end < 0 ? undefined : end).trim().slice(0, 160);
     };
+    const lowerText = text.toLowerCase();
     const inFence = fenceTester(text);
     const inInlineCode = inlineCodeTester(text);
     const inCode = (offset: number) => inFence(offset) || inInlineCode(offset);
@@ -732,6 +740,8 @@ class GraphBuilder {
     // Skill and agent names in plain text.
     if (this.options.detectMentions ?? true) {
       for (const p of this.getMentionPatterns()) {
+        // A plain search is much cheaper than the regex, and most files name few components.
+        if (!lowerText.includes(p.lowerName)) { continue; }
         p.re.lastIndex = 0;
         for (const m of text.matchAll(p.re)) {
           const lt = lineText(m.index!);
@@ -758,10 +768,10 @@ class GraphBuilder {
     }
   }
 
-  private getMentionPatterns(): { kind: 'skill' | 'agent'; name: string; re: RegExp; needsContext: boolean }[] {
+  private getMentionPatterns(): MentionPattern[] {
     if (this.mentionPatterns) { return this.mentionPatterns; }
     const seen = new Set<string>();
-    const patterns: { kind: 'skill' | 'agent'; name: string; re: RegExp; needsContext: boolean }[] = [];
+    const patterns: MentionPattern[] = [];
     this.mentionPatterns = patterns;
     for (const n of this.nodes.values()) {
       if (n.kind !== 'skill' && n.kind !== 'agent') { continue; }
@@ -772,7 +782,7 @@ class GraphBuilder {
       // "skill" or "agent" on the same line to count.
       const needsContext = !/[-_:]/.test(n.name);
       const re = new RegExp(`(?<![\\w\\/.-])((?:[\\w-]+:)?${escapeRe(n.name)})(?![\\w-]|\\.\\w)`, needsContext ? 'g' : 'gi');
-      patterns.push({ kind: n.kind, name: n.name, re, needsContext });
+      patterns.push({ kind: n.kind, lowerName: n.name.toLowerCase(), re, needsContext });
     }
     return patterns;
   }
