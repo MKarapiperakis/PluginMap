@@ -15,9 +15,9 @@ export class GraphService implements vscode.Disposable {
 
   constructor() {
     const watcher = vscode.workspace.createFileSystemWatcher('**/*');
-    // The scanner reads the content of Markdown and JSON files only.
+    // The scanner reads the content of Markdown and JSON files, and the names of workflow scripts.
     const onChange = (uri: vscode.Uri) => {
-      if (/\.(md|json)$/i.test(uri.fsPath) && !isInside(uri, ['node_modules', '.git'])) { this.scheduleRefresh(); }
+      if (/\.(md|json)$|[\\/]workflows[\\/].*\.js$/i.test(uri.fsPath) && !isInside(uri, ['node_modules', '.git'])) { this.scheduleRefresh(); }
     };
     // Any file or folder can be the target of a link, so one appearing or
     // disappearing matters, except build output and other ignored folders.

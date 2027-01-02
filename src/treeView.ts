@@ -10,11 +10,13 @@ type Item =
 
 const ICONS: Record<NodeKind, string> = {
   plugin: 'extensions', project: 'folder-library', skill: 'lightbulb', agent: 'hubot', command: 'terminal',
-  hook: 'zap', mcp: 'plug', rule: 'law', file: 'file', tool: 'tools', external: 'link-external',
+  hook: 'zap', mcp: 'plug', rule: 'law', lsp: 'symbol-misc', monitor: 'pulse',
+  workflow: 'run-all', style: 'paintcan', file: 'file', tool: 'tools', external: 'link-external',
 };
 const PLURAL: Record<NodeKind, string> = {
   plugin: 'Plugins', project: 'Projects', skill: 'Skills', agent: 'Agents', command: 'Commands',
-  hook: 'Hooks', mcp: 'MCP servers', rule: 'Rules & memory', file: 'Files', tool: 'Tools', external: 'External',
+  hook: 'Hooks', mcp: 'MCP servers', rule: 'Rules & memory', lsp: 'LSP servers', monitor: 'Monitors',
+  workflow: 'Workflows', style: 'Output styles', file: 'Files', tool: 'Tools', external: 'External',
 };
 
 /** Sidebar tree: plugin > kind > component > uses / used by. */
@@ -45,26 +47,25 @@ export class ComponentsTree implements vscode.TreeDataProvider<Item> {
     if (!item) {
       return g.nodes
         .filter(n => n.kind === 'plugin' || n.kind === 'project')
-        .filter(s => g.nodes.some(n => n.scopeId === s.scopeId && n !== s))
+        .filter(s => g.nodes.some(n => n.scopeId === s.scopeId && n !== s) || this.edgesOf(s).length)
         .sort((a, b) => a.name.localeCompare(b.name))
         .map(node => ({ type: 'scope', node }));
     }
     switch (item.type) {
       case 'scope': {
         const kinds = new Set(g.nodes.filter(n => n.scopeId === item.node.scopeId && this.isMember(n)).map(n => n.kind));
-        return KIND_ORDER.filter(k => kinds.has(k)).map(kind => ({ type: 'group', scopeId: item.node.scopeId!, kind }));
+        return [
+          ...KIND_ORDER.filter(k => kinds.has(k)).map((kind): Item => ({ type: 'group', scopeId: item.node.scopeId!, kind })),
+          ...this.edgesOf(item.node), // plugins it depends on
+        ];
       }
       case 'group':
         return g.nodes
           .filter(n => n.scopeId === item.scopeId && n.kind === item.kind && this.isMember(n))
           .sort((a, b) => a.name.localeCompare(b.name))
           .map(node => ({ type: 'node', node }));
-      case 'node': {
-        const result: Item[] = [];
-        if (this.out.get(item.node.id)?.length) { result.push({ type: 'edges', node: item.node, dir: 'out' }); }
-        if (this.in.get(item.node.id)?.length) { result.push({ type: 'edges', node: item.node, dir: 'in' }); }
-        return result;
-      }
+      case 'node':
+        return this.edgesOf(item.node);
       case 'edges': {
         const list = (item.dir === 'out' ? this.out : this.in).get(item.node.id) ?? [];
         return list
@@ -133,6 +134,14 @@ export class ComponentsTree implements vscode.TreeDataProvider<Item> {
         return t;
       }
     }
+  }
+
+  /** The "Uses" and "Used by" lists that are not empty. */
+  private edgesOf(node: GraphNode): Item[] {
+    const result: Item[] = [];
+    if (this.out.get(node.id)?.length) { result.push({ type: 'edges', node, dir: 'out' }); }
+    if (this.in.get(node.id)?.length) { result.push({ type: 'edges', node, dir: 'in' }); }
+    return result;
   }
 
   /** Nodes listed under a plugin: everything it contains, not shared tools or files. */

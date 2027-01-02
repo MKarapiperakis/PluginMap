@@ -8,9 +8,13 @@
     command: { label: 'Commands', color: '#f59e0b', symbol: 'triangle' },
     agent: { label: 'Agents', color: '#3b82f6', symbol: 'circle' },
     skill: { label: 'Skills', color: '#22c55e', symbol: 'roundRect' },
+    workflow: { label: 'Workflows', color: '#eab308', symbol: 'triangle' },
     hook: { label: 'Hooks', color: '#ef4444', symbol: 'diamond' },
+    monitor: { label: 'Monitors', color: '#f97316', symbol: 'diamond' },
     mcp: { label: 'MCP servers', color: '#06b6d4', symbol: 'rect' },
+    lsp: { label: 'LSP servers', color: '#14b8a6', symbol: 'rect' },
     rule: { label: 'Rules & memory', color: '#94a3b8', symbol: 'rect' },
+    style: { label: 'Output styles', color: '#d946ef', symbol: 'rect' },
     file: { label: 'Files', color: '#a8a29e', symbol: 'circle' },
     tool: { label: 'Tools', color: '#ec4899', symbol: 'pin' },
     external: { label: 'External', color: '#64748b', symbol: 'circle' },
@@ -18,13 +22,13 @@
   const KIND_ORDER = Object.keys(KINDS);
   const EDGE_COLORS = {
     contains: '#8a8a8a', 'uses-skill': '#22c55e', delegates: '#3b82f6', invokes: '#f59e0b',
-    'uses-mcp': '#06b6d4', 'uses-tool': '#ec4899', references: '#a8a29e', runs: '#ef4444',
+    'uses-mcp': '#06b6d4', 'uses-tool': '#ec4899', references: '#a8a29e', runs: '#ef4444', 'depends-on': '#8b5cf6',
   };
   const CONF_LABEL = { declared: 'Declared', link: 'Link', mention: 'Mention' };
   const SCOPE = new Set(['plugin', 'project']);
   const HIDDEN_META = new Set(['declaredName', 'problems', 'dir', 'scopeKind', 'relPath', 'commands']);
   /** Left-to-right order in the Flow view. */
-  const RANK = { rule: 0, command: 1, hook: 1, agent: 2, skill: 3, mcp: 4, tool: 4, file: 4, external: 4 };
+  const RANK = { rule: 0, style: 0, command: 1, workflow: 1, hook: 1, monitor: 1, agent: 2, skill: 3, mcp: 4, lsp: 4, tool: 4, file: 4, external: 4 };
 
   const state = {
     tab: location.hash.slice(1) || localStorage.getItem('pluginmap-tab') || 'overview',

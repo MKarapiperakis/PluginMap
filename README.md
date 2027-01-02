@@ -1,6 +1,6 @@
 # PluginMap
 
-See how the pieces of a Claude Code plugin connect: skills, agents, slash commands, hooks, MCP servers, `CLAUDE.md` rules and the files they point to.
+See how the pieces of a Claude Code plugin connect: skills, agents, slash commands, hooks, MCP and LSP servers, workflows, monitors, output styles, `CLAUDE.md` rules and the files they point to.
 
 PluginMap scans your workspace, works out who refers to whom, and draws it in seven views. It refreshes as you edit, and reports broken references in the Problems panel.
 
@@ -67,8 +67,10 @@ The report updates while you edit, and **Open in VS Code** jumps to the file. Th
 | `tools:` / `allowed-tools:` | → built-in tool or MCP server (declared) |
 | `agent:` frontmatter | → agent (declared) |
 | Hook `matcher` | hook → tool or MCP server (declared) |
+| Monitor `"when": "on-skill-invoke:name"` | monitor → skill (declared) |
+| `dependencies` in `plugin.json` | plugin → plugin, external when it is not in your workspace (declared) |
 | `subagent_type: "name"` | → agent (link) |
-| `/name`, `/folder:name` and `/plugin:name` | → command, or skill if no command has that name (link) |
+| `/name`, `/folder:name` and `/plugin:name` | → command, or a skill or workflow if no command has that name (link) |
 | `[text](path)`, `@path` imports, `${CLAUDE_PLUGIN_ROOT}/…`, relative paths that exist | → file, script or component (link) |
 | `mcp__server__tool` in text | → MCP server (mention) |
 | A skill or agent's name in plain text | → skill or agent (mention) |
@@ -89,7 +91,12 @@ Lines are **solid** when declared, **dashed** for explicit links and **dotted** 
 
 ## Where it looks
 
-- Plugins: any folder with `.claude-plugin/plugin.json`, including custom `skills`, `agents`, `commands`, `hooks` and `mcpServers` paths in the manifest, and its `rules/` folder
+- Plugins: any folder with `.claude-plugin/plugin.json`, including its `rules/` folder, and custom paths or inline definitions in the manifest:
+  - skills, agents, commands, hooks and MCP servers
+  - LSP servers: `.lsp.json` and `lspServers`
+  - output styles: `output-styles/` and `outputStyles`
+  - workflows: `workflows/*.js` and `workflows`
+  - monitors: `monitors/monitors.json` and `experimental.monitors`
 - Project config: `.claude/` (skills, agents, commands, rules, `settings.json` hooks) plus `CLAUDE.md` and `.mcp.json`
 - Loose `SKILL.md` files and `agents/` folders
 - Optionally your personal `~/.claude` (setting `pluginmap.includeUserConfig`)

@@ -56,7 +56,7 @@ window.createExplore = function (host, ctx) {
   function exploreSource({ nodes, edges }) {
     const text = s => '"' + s.replace(/[#"<>&`\\]/g, c => `#${c.charCodeAt(0)};`) + '"';
     const shapes = {
-      skill: ['(', ')'], agent: ['([', '])'], command: ['[/', '/]'], hook: ['{{', '}}'], mcp: ['[(', ')]'],
+      skill: ['(', ')'], agent: ['([', '])'], command: ['[/', '/]'], hook: ['{{', '}}'], mcp: ['[(', ')]'], lsp: ['[(', ')]'],
     };
     const ids = new Map(nodes.map((n, i) => [n.id, 'n' + i]));
     const lines = ['flowchart LR'];

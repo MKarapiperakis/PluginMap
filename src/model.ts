@@ -7,6 +7,10 @@ export type NodeKind =
   | 'command'
   | 'hook'
   | 'mcp'
+  | 'lsp'      // a language server
+  | 'monitor'  // a background command whose output reaches Claude
+  | 'workflow' // a script that runs several agents
+  | 'style'    // an output style
   | 'rule'     // CLAUDE.md and .claude/rules/*.md
   | 'file'     // any other file a component points to (scripts, references, templates)
   | 'tool'     // a built-in tool such as Bash or Read
@@ -20,7 +24,8 @@ export type EdgeKind =
   | 'uses-mcp'
   | 'uses-tool'
   | 'references' // -> file (link, @import, path)
-  | 'runs';      // -> script
+  | 'runs'       // -> script
+  | 'depends-on'; // plugin -> plugin
 
 /**
  * How sure we are about a connection.
@@ -78,7 +83,7 @@ export interface Graph {
 
 export const CONFIDENCE_RANK: Record<Confidence, number> = { declared: 3, link: 2, mention: 1 };
 
-export const KIND_ORDER: NodeKind[] = ['plugin', 'project', 'command', 'agent', 'skill', 'hook', 'mcp', 'rule', 'file', 'tool', 'external'];
+export const KIND_ORDER: NodeKind[] = ['plugin', 'project', 'command', 'agent', 'skill', 'workflow', 'hook', 'monitor', 'mcp', 'lsp', 'rule', 'style', 'file', 'tool', 'external'];
 
 export function emptyGraph(): Graph {
   return { nodes: [], edges: [], problems: [], generatedAt: new Date().toISOString() };

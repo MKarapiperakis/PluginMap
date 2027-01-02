@@ -47,6 +47,8 @@ interface MdComponent {
   node: GraphNode;
   parsed: ParsedMarkdown;
   scope: Scope;
+  /** For a command written inside plugin.json: where its text starts, and the folder its paths start from. */
+  inline?: { line: number; baseDir: string };
 }
 
 interface MentionPattern {
@@ -63,6 +65,8 @@ interface PendingText {
   /** Folder that relative paths in the text are resolved against. */
   baseDir: string;
   line?: number;
+  /** All of the text is on one line of the file, as in a JSON string. */
+  oneLine?: boolean;
 }
 
 export function buildGraph(options: BuildOptions): Graph {
@@ -86,6 +90,9 @@ class GraphBuilder {
   private readonly configsRead = new Set<string>();
   /** Hook matchers, resolved once all MCP servers are known. */
   private readonly matchers: { node: GraphNode; matcher: string; scope: Scope }[] = [];
+  private readonly dependencies: { scope: Scope; name: string; marketplace?: string; raw: string; line: number }[] = [];
+  /** Monitors that start with a skill, resolved once all skills are known. */
+  private readonly skillMonitors: { node: GraphNode; skill: string; scope: Scope }[] = [];
   private readonly folderScopes = new Map<string, Scope>();
   private readonly ignore: Set<string>;
   private readonly home: string;
@@ -113,7 +120,12 @@ class GraphBuilder {
     }
 
     this.resolveDeclared();
-    for (const c of this.md) { this.scanText({ node: c.node, text: c.parsed.body, scope: c.scope, baseDir: path.dirname(c.node.file!), line: c.parsed.bodyStartLine }, true); }
+    for (const c of this.md) {
+      this.scanText({
+        node: c.node, text: c.parsed.body, scope: c.scope, oneLine: !!c.inline,
+        baseDir: c.inline?.baseDir ?? path.dirname(c.node.file!), line: c.inline?.line ?? c.parsed.bodyStartLine,
+      }, true);
+    }
     for (const t of this.commandTexts) { this.scanText(t, false); }
     if (this.options.reportOrphans ?? false) { this.findOrphans(); }
 
@@ -237,7 +249,11 @@ class GraphBuilder {
     const extra = (k: string) => splitPaths(manifest[k]).map(p => path.resolve(dir, p));
     for (const d of [path.join(dir, 'skills'), ...extra('skills')]) { this.collectSkills(scope, d); }
     for (const d of [path.join(dir, 'agents'), ...extra('agents')]) { this.collectMarkdown(scope, 'agent', d); }
+    const inlineCommands = asObject(manifest.commands);
+    if (inlineCommands) { this.collectInlineCommands(scope, inlineCommands, manifestFile, text, dir); }
     for (const d of [path.join(dir, 'commands'), ...extra('commands')]) { this.collectMarkdown(scope, 'command', d); }
+    for (const d of [path.join(dir, 'output-styles'), ...extra('outputStyles')]) { this.collectMarkdown(scope, 'style', d); }
+    for (const d of [path.join(dir, 'workflows'), ...extra('workflows')]) { this.collectWorkflows(scope, d); }
 
     // Not loaded by Claude Code itself, but plugins keep rules here for their skills to read.
     for (const f of listMarkdown(path.join(dir, 'rules'))) {
@@ -245,19 +261,38 @@ class GraphBuilder {
     }
 
     this.collectHooksFile(scope, path.join(dir, 'hooks', 'hooks.json'), dir);
-    if (typeof manifest.hooks === 'string' || Array.isArray(manifest.hooks)) {
-      for (const p of extra('hooks')) { this.collectHooksFile(scope, p, dir); }
-    } else if (manifest.hooks && typeof manifest.hooks === 'object') {
-      const h = manifest.hooks as Record<string, unknown>;
-      const inner = h.hooks && typeof h.hooks === 'object' ? h.hooks as Record<string, unknown> : h;
-      this.collectHooks(scope, inner, manifestFile, text, dir);
+    for (const h of pathsAndObjects(manifest.hooks)) {
+      if (typeof h === 'string') { this.collectHooksFile(scope, path.resolve(dir, h), dir); }
+      else { this.collectHooks(scope, asObject(h.hooks) ?? h, manifestFile, text, dir); }
     }
 
     this.collectMcpFile(scope, path.join(dir, '.mcp.json'), dir);
-    if (typeof manifest.mcpServers === 'string' || Array.isArray(manifest.mcpServers)) {
-      for (const p of extra('mcpServers')) { this.collectMcpFile(scope, p, dir); }
-    } else if (manifest.mcpServers && typeof manifest.mcpServers === 'object') {
-      this.collectMcp(scope, manifest.mcpServers as Record<string, unknown>, manifestFile, text, dir);
+    for (const s of pathsAndObjects(manifest.mcpServers)) {
+      if (typeof s === 'string') { this.collectMcpFile(scope, path.resolve(dir, s), dir); }
+      else { this.collectMcp(scope, s, manifestFile, text, dir, 'mcpServers'); }
+    }
+
+    this.collectLspFile(scope, path.join(dir, '.lsp.json'), dir);
+    for (const s of pathsAndObjects(manifest.lspServers)) {
+      if (typeof s === 'string') { this.collectLspFile(scope, path.resolve(dir, s), dir); }
+      else { this.collectLsp(scope, s, manifestFile, text, dir, 'lspServers'); }
+    }
+
+    // Older plugins have "monitors" at the top level.
+    const monitors = asObject(manifest.experimental)?.monitors ?? manifest.monitors;
+    this.collectMonitorsFile(scope, path.join(dir, 'monitors', 'monitors.json'), dir);
+    if (typeof monitors === 'string') { this.collectMonitorsFile(scope, path.resolve(dir, monitors), dir); }
+    else if (Array.isArray(monitors)) { this.collectMonitors(scope, monitors, manifestFile, text, dir, 'monitors'); }
+
+    for (const d of Array.isArray(manifest.dependencies) ? manifest.dependencies as unknown[] : []) {
+      const raw = typeof d === 'string' ? d : asObject(d)?.name;
+      if (typeof raw !== 'string' || !raw) { continue; }
+      const [depName, market] = raw.split('@');
+      const marketplace = market ?? asObject(d)?.marketplace;
+      this.dependencies.push({
+        scope, name: depName, marketplace: typeof marketplace === 'string' ? marketplace : undefined, raw,
+        line: lineOf(text, JSON.stringify(raw), 'dependencies'),
+      });
     }
 
     for (const memory of ['CLAUDE.md', 'CLAUDE.local.md']) {
@@ -323,7 +358,7 @@ class GraphBuilder {
   }
 
   /** target is a folder, or a single .md file named in a manifest. */
-  private collectMarkdown(scope: Scope, kind: 'agent' | 'command', target: string): void {
+  private collectMarkdown(scope: Scope, kind: 'agent' | 'command' | 'style', target: string): void {
     const files = target.toLowerCase().endsWith('.md') && isFile(target) ? [target] : listMarkdown(target);
     for (const f of files) {
       // Claude Code names commands/front/test.md "front:test".
@@ -334,7 +369,49 @@ class GraphBuilder {
     }
   }
 
-  private addMarkdown(scope: Scope, kind: NodeKind, file: string, fallbackName?: string): GraphNode | undefined {
+  /** "commands" in plugin.json as an object: each name has a "source" file or its text in "content". */
+  private collectInlineCommands(scope: Scope, commands: Record<string, unknown>, file: string, text: string, baseDir: string): void {
+    for (const [name, value] of Object.entries(commands)) {
+      const c = asObject(value);
+      if (!c) { continue; }
+      const line = lineOf(text, JSON.stringify(name), 'commands');
+      const fields: Record<string, unknown> = {};
+      for (const [from, to] of [['description', 'description'], ['argumentHint', 'argument-hint'], ['model', 'model'], ['allowedTools', 'allowed-tools']]) {
+        if (c[from] !== undefined) { fields[to] = c[from]; }
+      }
+      if (typeof c.source === 'string') {
+        const source = path.resolve(baseDir, c.source);
+        if (isFile(source)) { this.addMarkdown(scope, 'command', source, name, fields); }
+        else { this.problem('warning', 'broken-path', `"${c.source}" does not exist`, file, line, scope.nodeId); }
+      } else if (typeof c.content === 'string') {
+        const parsed = parseMarkdown(c.content);
+        this.addComponent(scope, 'command', file, name, { ...parsed, data: { ...parsed.data, ...fields } }, { line, baseDir });
+      }
+    }
+  }
+
+  private collectWorkflows(scope: Scope, target: string): void {
+    for (const file of isFile(target) ? [target] : listFiles(target, '.js')) {
+      if (this.claimed.has(key(file))) { continue; }
+      this.claimed.add(key(file));
+      const text = readText(file);
+      if (text === undefined) { continue; }
+      // The file starts with "export const meta = { name: '…', description: '…' }", with literal values only.
+      const start = text.search(/\bexport\s+const\s+meta\s*=/);
+      const meta = start < 0 ? '' : text.slice(start).split(/^\}/m)[0];
+      const field = (name: string) => new RegExp(`[{,\\s]["']?${name}["']?\\s*:\\s*(["'\`])((?:\\\\.|(?!\\1)[^\\\\])*)\\1`).exec(meta)?.[2].replace(/\\(.)/g, '$1');
+      const name = field('name') || path.basename(file, path.extname(file));
+      const node = this.addNode({
+        id: this.freeId(`workflow:${scope.id}:${name}`), kind: 'workflow', name, scopeId: scope.id, file, line: 0,
+        description: field('description'), meta: {},
+      });
+      this.fileToNode.set(key(file), node.id);
+      this.addEdge(scope.nodeId, node.id, 'contains', 'declared');
+    }
+  }
+
+  /** fields, from the manifest, replace the same ones in the file's frontmatter. */
+  private addMarkdown(scope: Scope, kind: NodeKind, file: string, fallbackName?: string, fields: Record<string, unknown> = {}): GraphNode | undefined {
     const k = key(file);
     if (this.claimed.has(k)) { return undefined; }
     this.claimed.add(k);
@@ -343,19 +420,25 @@ class GraphBuilder {
     const text = readText(file);
     if (text === undefined) { return undefined; }
     const parsed = parseMarkdown(text);
+    const node = this.addComponent(scope, kind, file, fallbackName, { ...parsed, data: { ...parsed.data, ...fields } });
+    this.fileToNode.set(k, node.id);
+    return node;
+  }
+
+  private addComponent(scope: Scope, kind: NodeKind, file: string, fallbackName: string | undefined, parsed: ParsedMarkdown, inline?: MdComponent['inline']): GraphNode {
+    const line = inline?.line ?? 0;
     const fm = parsed.data;
     const declaredName = stringField(fm, 'name');
     const fileName = path.basename(file, path.extname(file));
 
     let name: string;
     if (kind === 'skill' || kind === 'rule') { name = kind === 'skill' ? (declaredName ?? fallbackName ?? fileName) : (fallbackName ?? fileName); }
-    else if (kind === 'agent') { name = declaredName ?? fileName; }
+    else if (kind === 'agent' || kind === 'style') { name = declaredName ?? fileName; }
     else { name = fallbackName ?? fileName; }
 
-    let id = `${kind}:${scope.id}:${name}`;
-    if (this.nodes.has(id)) {
-      this.problem('warning', 'duplicate-name', `Another ${kind} in "${scope.name}" is already named "${name}"`, file, 0);
-      for (let i = 2; this.nodes.has(id); i++) { id = `${kind}:${scope.id}:${name}#${i}`; }
+    const id = this.freeId(`${kind}:${scope.id}:${name}`);
+    if (id !== `${kind}:${scope.id}:${name}`) {
+      this.problem('warning', 'duplicate-name', `Another ${kind} in "${scope.name}" is already named "${name}"`, file, line);
     }
 
     const meta: GraphNode['meta'] = { declaredName };
@@ -364,13 +447,12 @@ class GraphBuilder {
       if (v === undefined || v === null) { continue; }
       meta[field] = Array.isArray(v) ? splitList(v) : String(v);
     }
-    const node = this.addNode({ id, kind, name, scopeId: scope.id, file, line: 0, description: stringField(fm, 'description'), meta });
-    this.fileToNode.set(k, id);
+    const node = this.addNode({ id, kind, name, scopeId: scope.id, file, line, description: stringField(fm, 'description'), meta });
     this.addEdge(scope.nodeId, id, 'contains', 'declared');
-    this.md.push({ node, parsed, scope });
+    this.md.push({ node, parsed, scope, inline });
 
     if (parsed.error) {
-      this.problem('error', 'invalid-frontmatter', `Frontmatter is not valid YAML: ${parsed.error}`, file, 0, id);
+      this.problem('error', 'invalid-frontmatter', `Frontmatter is not valid YAML: ${parsed.error}`, file, line, id);
     }
     if (kind === 'skill' && !node.description) {
       this.problem('warning', 'missing-description', 'Skill has no "description"; Claude uses it to decide when to load the skill', file, 0, id);
@@ -380,7 +462,7 @@ class GraphBuilder {
       if (!node.description) { this.problem('warning', 'missing-description', 'Agent has no "description"; Claude uses it to decide when to delegate', file, 0, id); }
     }
     if (kind === 'command' && !node.description) {
-      this.problem('info', 'missing-description', 'Command has no "description"', file, 0, id);
+      this.problem('info', 'missing-description', 'Command has no "description"', file, line, id);
     }
     return node;
   }
@@ -429,7 +511,7 @@ class GraphBuilder {
         }
         const line = lineOf(text, `"${event}"`);
         const node = this.addNode({
-          id: `hook:${scope.id}:${event}:${i}:${key(file)}`, kind: 'hook', name: label, scopeId: scope.id, file, line,
+          id: this.freeId(`hook:${scope.id}:${event}:${i}:${key(file)}`), kind: 'hook', name: label, scopeId: scope.id, file, line,
           description: commands.join('\n'), meta: { event, matcher, commands },
         });
         this.addEdge(scope.nodeId, node.id, 'contains', 'declared');
@@ -454,14 +536,16 @@ class GraphBuilder {
     this.collectMcp(scope, servers, file, text, baseDir);
   }
 
-  private collectMcp(scope: Scope, servers: Record<string, unknown>, file: string, text: string, baseDir: string): void {
+  /** under is the key in the file that holds the servers, to find their lines. */
+  private collectMcp(scope: Scope, servers: Record<string, unknown>, file: string, text: string, baseDir: string, under?: string): void {
     for (const [name, cfg] of Object.entries(servers)) {
       if (!cfg || typeof cfg !== 'object') { continue; }
       const c = cfg as Record<string, unknown>;
       const args = Array.isArray(c.args) ? c.args.map(String) : [];
       const command = typeof c.command === 'string' ? c.command : undefined;
       const url = typeof c.url === 'string' ? c.url : undefined;
-      const line = lineOf(text, `"${name}"`);
+      const line = lineOf(text, JSON.stringify(name), under);
+      this.dropTexts(`mcp:${scope.id}:${name}`);
       const node = this.addNode({
         id: `mcp:${scope.id}:${name}`, kind: 'mcp', name, scopeId: scope.id, file, line,
         description: url ?? [command, ...args].filter(Boolean).join(' '),
@@ -473,6 +557,75 @@ class GraphBuilder {
     }
   }
 
+  /** A server declared later replaces an earlier one with the same name, so forget the earlier command. */
+  private dropTexts(nodeId: string): void {
+    for (let i = this.commandTexts.length - 1; i >= 0; i--) {
+      if (this.commandTexts[i].node.id === nodeId) { this.commandTexts.splice(i, 1); }
+    }
+  }
+
+  private collectLspFile(scope: Scope, file: string, baseDir: string): void {
+    if (!this.firstRead(scope, file)) { return; }
+    const text = readText(file);
+    if (text === undefined) { return; }
+    this.claimed.add(key(file));
+    const json = parseJson(text);
+    if (!json) {
+      this.problem('error', 'invalid-json', 'LSP config is not valid JSON', file, 0, scope.nodeId);
+      return;
+    }
+    this.collectLsp(scope, json, file, text, baseDir);
+  }
+
+  private collectLsp(scope: Scope, servers: Record<string, unknown>, file: string, text: string, baseDir: string, under?: string): void {
+    for (const [name, cfg] of Object.entries(servers)) {
+      const c = asObject(cfg);
+      if (!c || typeof c.command !== 'string') { continue; } // the command is required
+      const args = Array.isArray(c.args) ? c.args.map(String) : [];
+      const line = lineOf(text, JSON.stringify(name), under);
+      const command = [c.command, ...args].join(' ');
+      this.dropTexts(`lsp:${scope.id}:${name}`);
+      const node = this.addNode({
+        id: `lsp:${scope.id}:${name}`, kind: 'lsp', name, scopeId: scope.id, file, line, description: command,
+        meta: { command: c.command, args, extensions: Object.keys(asObject(c.extensionToLanguage) ?? {}) },
+      });
+      this.addEdge(scope.nodeId, node.id, 'contains', 'declared');
+      this.commandTexts.push({ node, text: command, scope, baseDir, line });
+    }
+  }
+
+  private collectMonitorsFile(scope: Scope, file: string, baseDir: string): void {
+    if (!this.firstRead(scope, file)) { return; }
+    const text = readText(file);
+    if (text === undefined) { return; }
+    this.claimed.add(key(file));
+    let list: unknown;
+    try { list = JSON.parse(stripBom(text)); } catch { /* reported below */ }
+    if (!Array.isArray(list)) {
+      this.problem('error', 'invalid-json', 'Monitors file is not a valid JSON array', file, 0, scope.nodeId);
+      return;
+    }
+    this.collectMonitors(scope, list, file, text, baseDir);
+  }
+
+  private collectMonitors(scope: Scope, monitors: unknown[], file: string, text: string, baseDir: string, under?: string): void {
+    for (const value of monitors) {
+      const m = asObject(value);
+      if (!m || typeof m.command !== 'string') { continue; }
+      const name = typeof m.name === 'string' && m.name ? m.name : m.command;
+      const when = typeof m.when === 'string' ? m.when : undefined;
+      const line = lineOf(text, JSON.stringify(name), under);
+      const node = this.addNode({
+        id: this.freeId(`monitor:${scope.id}:${name}`), kind: 'monitor', name, scopeId: scope.id, file, line,
+        description: stringField(m, 'description'), meta: { command: m.command, when },
+      });
+      this.addEdge(scope.nodeId, node.id, 'contains', 'declared');
+      this.commandTexts.push({ node, text: m.command, scope, baseDir, line });
+      const skill = /^on-skill-invoke:\s*(.+)$/.exec(when ?? '')?.[1].trim();
+      if (skill) { this.skillMonitors.push({ node, skill, scope }); }
+    }
+  }
+
   // --------------------------------------------------------------- resolution
 
   private readonly index = new Map<string, GraphNode[]>();
@@ -480,7 +633,7 @@ class GraphBuilder {
   private buildIndex(): void {
     this.index.clear();
     for (const n of this.nodes.values()) {
-      if (n.kind !== 'skill' && n.kind !== 'agent' && n.kind !== 'command' && n.kind !== 'mcp') { continue; }
+      if (n.kind !== 'skill' && n.kind !== 'agent' && n.kind !== 'command' && n.kind !== 'mcp' && n.kind !== 'workflow') { continue; }
       const names = new Set([n.name.toLowerCase()]);
       const declared = n.meta.declaredName;
       if (typeof declared === 'string') { names.add(declared.toLowerCase()); }
@@ -548,6 +701,14 @@ class GraphBuilder {
     return true;
   }
 
+  /** The node for a plugin that is not in the workspace. */
+  private externalPlugin(name: string, marketplace?: string): GraphNode {
+    const id = `external:${name.toLowerCase()}`;
+    return this.nodes.get(id) ?? this.addNode({
+      id, kind: 'external', name, description: 'A plugin that is not in this workspace', meta: { type: 'plugin', plugin: name, marketplace },
+    });
+  }
+
   private externalNote(ref: string, node: GraphNode, line?: number): void {
     this.problem('info', 'external-reference', `"${ref}" is from a plugin that is not in this workspace, so it could not be checked`, node.file, line, node.id);
   }
@@ -583,13 +744,26 @@ class GraphBuilder {
         }
       }
     }
+    for (const { node, skill, scope } of this.skillMonitors) {
+      const evidence = `when: on-skill-invoke:${skill}`;
+      const target = this.resolve('skill', skill, scope);
+      if (target) { this.addEdge(node.id, target.id, 'uses-skill', 'declared', evidence, node.file, node.line); }
+      else if (this.linkExternal(node, skill, 'skill', 'declared', evidence, node.line)) { this.externalNote(skill, node, node.line); }
+      else { this.problem('error', 'unknown-skill', `Unknown skill "${skill}" in "when"`, node.file, node.line, node.id); }
+    }
+    for (const d of this.dependencies) {
+      const local = this.scopes.find(s => s.kind === 'plugin' && s.name === d.name);
+      const target = local?.nodeId ?? this.externalPlugin(d.name, d.marketplace).id;
+      this.addEdge(d.scope.nodeId, target, 'depends-on', 'declared', `dependencies: ${d.raw}`, this.nodes.get(d.scope.nodeId)?.file, d.line);
+    }
     for (const c of this.md) {
       const { node, parsed, scope } = c;
+      const fieldLine = (field: string) => c.inline?.line ?? frontmatterKeyLine(parsed, field);
       const fm = parsed.data;
       const file = node.file!;
 
       for (const ref of splitList(fm.skills)) {
-        const line = frontmatterKeyLine(parsed, 'skills');
+        const line = fieldLine('skills');
         const target = this.resolve('skill', ref, scope);
         if (target) { this.addEdge(node.id, target.id, 'uses-skill', 'declared', `skills: ${ref}`, file, line); }
         else if (this.linkExternal(node, ref, 'skill', 'declared', `skills: ${ref}`, line)) { this.externalNote(ref, node, line); }
@@ -597,7 +771,7 @@ class GraphBuilder {
       }
 
       for (const field of ['tools', 'allowed-tools', 'allowedTools']) {
-        const line = frontmatterKeyLine(parsed, field);
+        const line = fieldLine(field);
         for (const token of splitList(fm[field])) {
           const base = token.replace(/\(.*$/, '').trim();
           if (base.startsWith('mcp__')) {
@@ -612,7 +786,7 @@ class GraphBuilder {
 
       const agentRef = stringField(fm, 'agent');
       if (agentRef) {
-        const line = frontmatterKeyLine(parsed, 'agent');
+        const line = fieldLine('agent');
         const target = this.resolve('agent', agentRef, scope);
         if (target) { this.addEdge(node.id, target.id, 'delegates', 'declared', `agent: ${agentRef}`, file, line); }
         else if (this.linkExternal(node, agentRef, 'agent', 'declared', `agent: ${agentRef}`, line)) { this.externalNote(agentRef, node, line); }
@@ -629,7 +803,7 @@ class GraphBuilder {
     const { node, text, scope, baseDir } = t;
     const file = node.file;
     const locate = lineLocator(text);
-    const lineAt = (offset: number) => (isMarkdown ? (t.line ?? 0) + locate(offset) : t.line);
+    const lineAt = (offset: number) => (isMarkdown && !t.oneLine ? (t.line ?? 0) + locate(offset) : t.line);
     const lineText = (offset: number) => {
       const start = text.lastIndexOf('\n', offset - 1) + 1;
       const end = text.indexOf('\n', offset);
@@ -712,7 +886,7 @@ class GraphBuilder {
 
     // /command, /folder:command and /plugin:command. Skills can be called the same way.
     for (const m of text.matchAll(/(^|[\s(`"'*>])\/([a-z0-9][\w-]*(?::[\w-]+)*)(?![\w\/-]|\.\w)/gim)) {
-      const target = this.resolve('command', m[2], scope) ?? this.resolve('skill', m[2], scope);
+      const target = this.resolve('command', m[2], scope) ?? this.resolve('skill', m[2], scope) ?? this.resolve('workflow', m[2], scope);
       if (target && target.id !== node.id) {
         this.addEdge(node.id, target.id, this.kindOfEdgeTo(target.id), 'link', `/${m[2]}`, file, lineAt(m.index! + m[1].length));
       } else if (!target && isMarkdown && !inFence(m.index!)) {
@@ -807,7 +981,8 @@ class GraphBuilder {
     switch (t?.kind) {
       case 'skill': return 'uses-skill';
       case 'agent': return 'delegates';
-      case 'command': return 'invokes';
+      case 'command':
+      case 'workflow': return 'invokes';
       default: return 'references';
     }
   }
@@ -815,6 +990,13 @@ class GraphBuilder {
   private addNode(n: GraphNode): GraphNode {
     this.nodes.set(n.id, n);
     return n;
+  }
+
+  /** The id, with a number when it is taken. */
+  private freeId(id: string): string {
+    let free = id;
+    for (let i = 2; this.nodes.has(free); i++) { free = `${id}#${i}`; }
+    return free;
   }
 
   private toolNode(name: string): GraphNode {
@@ -891,7 +1073,9 @@ function findSkillFile(dir: string): string | undefined {
   } catch { return undefined; }
 }
 
-function listMarkdown(dir: string): string[] {
+function listMarkdown(dir: string): string[] { return listFiles(dir, '.md'); }
+
+function listFiles(dir: string, ext: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>(); // links can form a loop
   const visit = (d: string, depth: number) => {
@@ -903,7 +1087,7 @@ function listMarkdown(dir: string): string[] {
     for (const e of entries) {
       const p = path.join(d, e.name);
       if (isDirEntry(e, p)) { visit(p, depth + 1); }
-      else if ((e.isFile() || e.isSymbolicLink()) && e.name.toLowerCase().endsWith('.md')) { out.push(p); }
+      else if ((e.isFile() || e.isSymbolicLink()) && e.name.toLowerCase().endsWith(ext)) { out.push(p); }
     }
   };
   visit(dir, 0);
@@ -947,8 +1131,22 @@ function splitPaths(v: unknown): string[] {
   return [];
 }
 
-function lineOf(text: string, needle: string): number {
-  const i = text.indexOf(needle);
+function asObject(v: unknown): Record<string, unknown> | undefined {
+  return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
+}
+
+/** A manifest value that is a path, an object, or an array of either. */
+function pathsAndObjects(v: unknown): (string | Record<string, unknown>)[] {
+  return (Array.isArray(v) ? v as unknown[] : [v])
+    .map(x => (typeof x === 'string' ? x : asObject(x)))
+    .filter(x => x !== undefined);
+}
+
+/** The line of the needle, looking first after the key it belongs to. */
+function lineOf(text: string, needle: string, under?: string): number {
+  const from = under ? text.indexOf(`"${under}"`) : -1;
+  let i = from < 0 ? -1 : text.indexOf(needle, from + under!.length + 2);
+  if (i < 0) { i = text.indexOf(needle); }
   if (i < 0) { return 0; }
   let n = 0;
   for (let j = 0; j < i; j++) { if (text.charCodeAt(j) === 10) { n++; } }

@@ -8,7 +8,8 @@ export interface MermaidOptions {
 
 const COLORS: Record<NodeKind, string> = {
   plugin: '#8b5cf6', project: '#8b5cf6', skill: '#22c55e', agent: '#3b82f6', command: '#f59e0b',
-  hook: '#ef4444', mcp: '#06b6d4', rule: '#a3a3a3', file: '#78716c', tool: '#ec4899', external: '#64748b',
+  hook: '#ef4444', mcp: '#06b6d4', rule: '#a3a3a3', lsp: '#14b8a6', monitor: '#f97316',
+  workflow: '#eab308', style: '#d946ef', file: '#78716c', tool: '#ec4899', external: '#64748b',
 };
 
 /** Builds a Mermaid flowchart with one subgraph per plugin or project. */
@@ -27,12 +28,19 @@ export function toMermaid(graph: Graph, options: MermaidOptions = {}): string {
   const kept = graph.nodes.filter(keep);
   const keptIds = new Set(kept.map(n => n.id));
 
+  // Plugins are drawn as boxes, which a dependency can point to. An empty box is drawn as a node.
+  const dependencies = graph.edges.filter(e => e.kind === 'depends-on');
+  const inDependency = new Set(dependencies.flatMap(e => [e.source, e.target]));
+
   const lines: string[] = ['flowchart LR'];
   const scopes = graph.nodes.filter(n => n.kind === 'plugin' || n.kind === 'project');
   const inScope = new Set<string>();
   for (const s of scopes) {
     const members = kept.filter(n => n.scopeId === s.scopeId && n.kind !== 'file' && n.kind !== 'tool');
-    if (members.length === 0) { continue; }
+    if (members.length === 0) {
+      if (inDependency.has(s.id)) { lines.push(`  ${shape(mid(s.id), s)}`); }
+      continue;
+    }
     lines.push(`  subgraph ${mid(s.id)}["${esc(s.name)}"]`);
     for (const n of members) { lines.push(`    ${shape(mid(n.id), n)}`); inScope.add(n.id); }
     lines.push('  end');
@@ -41,12 +49,14 @@ export function toMermaid(graph: Graph, options: MermaidOptions = {}): string {
     if (!inScope.has(n.id)) { lines.push(`  ${shape(mid(n.id), n)}`); }
   }
   for (const e of graph.edges) {
-    if (e.kind === 'contains' || !keptIds.has(e.source) || !keptIds.has(e.target)) { continue; }
+    if (e.kind === 'contains' || e.kind === 'depends-on' || !keptIds.has(e.source) || !keptIds.has(e.target)) { continue; }
     if (!includeMentions && e.confidence === 'mention') { continue; }
     const arrow = e.confidence === 'declared' ? '-->' : '-.->';
     const label = e.confidence === 'mention' ? `${e.kind}?` : e.kind;
     lines.push(`  ${mid(e.source)} ${arrow}|${label}| ${mid(e.target)}`);
   }
+
+  for (const e of dependencies) { lines.push(`  ${mid(e.source)} -->|${e.kind}| ${mid(e.target)}`); }
 
   const used = new Set(kept.map(n => n.kind));
   for (const k of used) {
@@ -64,7 +74,8 @@ function shape(id: string, n: GraphNode): string {
     case 'agent': return `${id}((${label}))`;
     case 'command': return `${id}[/${label}/]`;
     case 'hook': return `${id}{${label}}`;
-    case 'mcp': return `${id}[(${label})]`;
+    case 'mcp':
+    case 'lsp': return `${id}[(${label})]`;
     case 'tool': return `${id}>${label}]`;
     default: return `${id}[${label}]`;
   }

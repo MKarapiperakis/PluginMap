@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { after, test } from 'node:test';
 import { parseMarkdown } from '../src/frontmatter';
 import { buildGraph } from '../src/graphBuilder';
+import { toMermaid } from '../src/mermaid';
 import { Graph } from '../src/model';
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pluginmap-')));
@@ -327,4 +328,112 @@ test('unreferenced components are only reported when asked', () => {
   assert.deepEqual(scan(root).problems, []);
   const g = buildGraph({ roots: [root], homeDir: path.join(tmp, 'no-home'), reportOrphans: true });
   assert.equal(codes(g, 'orphan').length, 1);
+});
+
+/** The meta and place of one node. */
+const nodeOf = (g: Graph, kind: string, name: string) => {
+  const n = g.nodes.find(x => x.kind === kind && x.name === name);
+  assert.ok(n, `expected ${kind} "${name}"`);
+  return n;
+};
+
+test('LSP servers from .lsp.json and the manifest', () => {
+  const g = build({
+    [PLUGIN]: manifest({ lspServers: ['./more.json', { py: { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/py.js'] }, go: { command: 'gopls-two' } }] }),
+    '.lsp.json': '{"go":{"command":"${CLAUDE_PLUGIN_ROOT}/gone","extensionToLanguage":{".go":"go"}}}',
+    'more.json': '{"rs":{"command":"rust-analyzer"}}',
+    'py.js': '',
+  });
+  assert.deepEqual(names(g, 'lsp'), ['go', 'py', 'rs']);
+  assert.deepEqual(edges(g), ['py > runs > py.js (link)']);
+  assert.equal(nodeOf(g, 'lsp', 'go').description, 'gopls-two', 'a later server replaces an earlier one');
+  assert.deepEqual(g.problems, []);
+  assert.deepEqual(names(build({ [PLUGIN]: manifest({ lspServers: { a: { command: 'x' } } }) }), 'lsp'), ['a']);
+  assert.equal(codes(build({ [PLUGIN]: manifest(), '.lsp.json': '[' }), 'invalid-json').length, 1);
+});
+
+test('output styles from the folder and the manifest', () => {
+  const g = build({ [PLUGIN]: manifest(), 'output-styles/terse.md': md('terse', 'Use [x](x.md)'), 'output-styles/x.md': 'no frontmatter' });
+  assert.deepEqual(names(g, 'style'), ['terse', 'x']);
+  assert.deepEqual(edges(g), ['terse > references > x (link)']);
+  assert.deepEqual(names(build({ [PLUGIN]: manifest({ outputStyles: ['./styles/', './one.md'] }), 'styles/a.md': md('a'), 'one.md': md('one') }), 'style'), ['a', 'one']);
+});
+
+test('workflows are named by their meta block', () => {
+  const g = build({
+    [PLUGIN]: manifest(),
+    'workflows/file.js': "export const meta = {\n  name: 'audit-routes',\n  description: 'It\\'s an audit',\n}\nconst x = { name: 'no' }",
+    'workflows/plain.js': "agent('x', { name: 'no' })",
+    'commands/go.md': '---\ndescription: d\n---\nRun /plug:audit-routes',
+  });
+  assert.deepEqual(names(g, 'workflow'), ['audit-routes', 'plain']);
+  assert.equal(nodeOf(g, 'workflow', 'audit-routes').description, "It's an audit");
+  assert.deepEqual(edges(g), ['go > invokes > audit-routes (link)']);
+  assert.deepEqual(names(build({ [PLUGIN]: manifest({ workflows: './w/one.js' }), 'w/one.js': '', 'w/two.js': '' }), 'workflow'), ['one']);
+});
+
+test('monitors run scripts and can start with a skill', () => {
+  const list = [
+    { name: 'log', command: '"${CLAUDE_PLUGIN_ROOT}"/poll.sh', description: 'd', when: 'on-skill-invoke:deploy' },
+    { name: 'bad', command: 'x', description: 'd', when: 'on-skill-invoke:gone' },
+    { name: 'far', command: 'x', description: 'd', when: 'on-skill-invoke:ecc:tdd' },
+    { name: 'always', command: 'x', description: 'd', when: 'always' },
+  ];
+  const files = { 'poll.sh': '', 'skills/deploy/SKILL.md': md('deploy') };
+  for (const g of [
+    build({ ...files, [PLUGIN]: manifest(), 'monitors/monitors.json': JSON.stringify(list) }),
+    build({ ...files, [PLUGIN]: manifest({ experimental: { monitors: list } }) }),
+    build({ ...files, [PLUGIN]: manifest({ experimental: { monitors: './m.json' } }), 'm.json': JSON.stringify(list) }),
+  ]) {
+    assert.deepEqual(names(g, 'monitor'), ['always', 'bad', 'far', 'log']);
+    assert.deepEqual(edges(g).sort(), ['far > uses-skill > ecc:tdd (declared)', 'log > runs > poll.sh (link)', 'log > uses-skill > deploy (declared)']);
+    assert.deepEqual(codes(g, 'unknown-skill'), ['Unknown skill "gone" in "when"']);
+  }
+  assert.equal(codes(build({ [PLUGIN]: manifest(), 'monitors/monitors.json': '{}' }), 'invalid-json').length, 1);
+});
+
+test('commands written in the manifest', () => {
+  const root = project({
+    [PLUGIN]: JSON.stringify({
+      name: 'plug',
+      commands: {
+        status: { source: './src/s.md', description: 'from the manifest' },
+        about: { content: 'First line.\n\nRun /status and the big-skill skill, then ${CLAUDE_PLUGIN_ROOT}/gone.sh', description: 'd' },
+        lost: { source: './no.md' },
+      },
+    }, null, 2),
+    'src/s.md': 'Status',
+    'skills/big-skill/SKILL.md': md('big-skill'),
+  });
+  const g = scan(root);
+  assert.deepEqual(names(g, 'command'), ['about', 'status']);
+  assert.equal(nodeOf(g, 'command', 'status').description, 'from the manifest');
+  const about = nodeOf(g, 'command', 'about');
+  assert.equal(about.file, path.join(root, PLUGIN));
+  assert.deepEqual(edges(g).sort(), ['about > invokes > status (link)', 'about > uses-skill > big-skill (mention)']);
+  assert.ok(about.line! > 0 && g.edges.filter(e => e.source === about.id).every(e => e.line === about.line), 'everything is on the line of the command');
+  assert.deepEqual(codes(g, 'broken-path').sort(), ['"${CLAUDE_PLUGIN_ROOT}/gone.sh" does not exist', '"./no.md" does not exist'].sort());
+});
+
+test('dependencies connect plugins', () => {
+  const g = build({
+    ['a/' + PLUGIN]: JSON.stringify({ name: 'a', dependencies: ['b', 'c@market', { name: 'd', version: '1' }, 'a', 7] }),
+    ['b/' + PLUGIN]: '{"name":"b"}',
+  });
+  assert.deepEqual(edges(g).sort(), ['a > depends-on > b (declared)', 'a > depends-on > c (declared)', 'a > depends-on > d (declared)']);
+  assert.deepEqual(names(g, 'external'), ['c', 'd']);
+  assert.deepEqual(g.problems, []);
+  const m = toMermaid(g);
+  assert.equal(m.split('-->|depends-on|').length, 4);
+});
+
+test('hooks and MCP servers may mix paths and objects', () => {
+  const stop = (command: string) => ({ Stop: [{ hooks: [{ type: 'command', command }] }] });
+  const g = build({
+    [PLUGIN]: manifest({ hooks: ['./h.json', stop('echo one'), stop('echo two')], mcpServers: ['./m.json', { two: { command: 'x' } }] }),
+    'h.json': JSON.stringify({ hooks: stop('echo file') }),
+    'm.json': '{"mcpServers":{"one":{"command":"x"}}}',
+  });
+  assert.deepEqual(g.nodes.filter(n => n.kind === 'hook').map(n => n.description).sort(), ['echo file', 'echo one', 'echo two']);
+  assert.deepEqual(names(g, 'mcp'), ['one', 'two']);
 });

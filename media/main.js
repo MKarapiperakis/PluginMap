@@ -12,9 +12,13 @@
     command: { label: 'Commands', color: '#f59e0b', shape: 'round-tag', size: 32 },
     agent: { label: 'Agents', color: '#3b82f6', shape: 'ellipse', size: 36 },
     skill: { label: 'Skills', color: '#22c55e', shape: 'round-rectangle', size: 32 },
+    workflow: { label: 'Workflows', color: '#eab308', shape: 'round-pentagon', size: 32 },
     hook: { label: 'Hooks', color: '#ef4444', shape: 'round-diamond', size: 32 },
+    monitor: { label: 'Monitors', color: '#f97316', shape: 'diamond', size: 32 },
     mcp: { label: 'MCP servers', color: '#06b6d4', shape: 'barrel', size: 32 },
+    lsp: { label: 'LSP servers', color: '#14b8a6', shape: 'barrel', size: 32 },
     rule: { label: 'Rules & memory', color: '#94a3b8', shape: 'rectangle', size: 28 },
+    style: { label: 'Output styles', color: '#d946ef', shape: 'rectangle', size: 28 },
     file: { label: 'Files', color: '#a8a29e', shape: 'round-rectangle', size: 20 },
     tool: { label: 'Tools', color: '#ec4899', shape: 'round-triangle', size: 22 },
     external: { label: 'External', color: '#64748b', shape: 'ellipse', size: 28 },
@@ -22,7 +26,7 @@
   const KIND_ORDER = Object.keys(KINDS);
   const EDGE_COLORS = {
     contains: '#8a8a8a', 'uses-skill': '#22c55e', delegates: '#3b82f6', invokes: '#f59e0b',
-    'uses-mcp': '#06b6d4', 'uses-tool': '#ec4899', references: '#a8a29e', runs: '#ef4444',
+    'uses-mcp': '#06b6d4', 'uses-tool': '#ec4899', references: '#a8a29e', runs: '#ef4444', 'depends-on': '#8b5cf6',
   };
   const SCOPE_KINDS = new Set(['plugin', 'project']);
   const HIDDEN_META = new Set(['declaredName', 'problems', 'dir', 'scopeKind', 'relPath', 'commands']);
@@ -368,8 +372,8 @@
     const real = edges.filter(e => e.kind !== 'contains');
     const sources = new Set(real.map(e => e.source));
     const targets = new Set(real.map(e => e.target));
-    const rows = nodes.filter(n => sources.has(n.id) && !SCOPE_KINDS.has(n.kind)).sort(order).slice(0, 250);
-    const cols = nodes.filter(n => targets.has(n.id) && !SCOPE_KINDS.has(n.kind)).sort(order).slice(0, 250);
+    const rows = nodes.filter(n => sources.has(n.id)).sort(order).slice(0, 250);
+    const cols = nodes.filter(n => targets.has(n.id)).sort(order).slice(0, 250);
     if (!rows.length || !cols.length) {
       box.append(h('p', { class: 'note' }, 'No connections to show with the current filters.'));
       return;
