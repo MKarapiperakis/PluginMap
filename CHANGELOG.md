@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0
+
+- Scanner: links that start with `${CLAUDE_PLUGIN_ROOT}` or `${CLAUDE_SKILL_DIR}` are resolved instead of reported as broken.
+- Scanner: large workspaces scan about ten times faster.
+- Graph, sidebar and report: **LSP servers**, **output styles**, **workflows** and **monitors** are shown, as are commands written inside `plugin.json`. Plugins are connected to the plugins they depend on.
+- Scanner: paths in `plugin.json` replace the default folder, as in Claude Code, and a note says when files are ignored because of this. Paths that do not exist are reported.
+- Skills and agents that nothing refers to are no longer reported by default. The report's Overview shows how many there are, and `pluginmap.reportOrphans` turns the notes back on.
+- New warning for a `CLAUDE.md` at a plugin's root, which Claude Code does not load.
+- Scanner: hook `args`, lists that mix paths and objects in `hooks` and `mcpServers`, MCP bundles (`.mcpb`) and plugin agents in subfolders (`plugin:folder:name`) are recognised.
+- Scanner: a name with a double colon gets a "Did you mean" hint, and invalid frontmatter is reported once.
+- Scanner: no more false warnings for placeholder links such as `[Title](URL)`, paths such as `run-<name>.sh`, file names with brackets, code blocks that contain other code blocks, and the name of a skill at a plugin's root.
+
 ## 0.3.1
 
 - Scanner: Markdown files in a plugin's `rules/` folder are now shown as rules, with their connections. Before, only `.claude/rules/` was read.

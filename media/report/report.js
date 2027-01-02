@@ -461,7 +461,7 @@
     }
     const used = new Set(forward.flatMap(e => [e.source, e.target]));
     const el = h('div', { class: 'chart' });
-    view.append(el, hint('Left to right: rules & commands → agents → skills → servers, tools, files & external. Connections that point backwards or sideways are left out here.'));
+    view.append(el, hint('Left to right: rules & styles → commands, workflows, hooks & monitors → agents → skills → servers, tools, files & external. Connections that point backwards or sideways are left out here.'));
     const c = makeChart(el);
     const fg = cssVar('--fg');
     c.chart.setOption({
