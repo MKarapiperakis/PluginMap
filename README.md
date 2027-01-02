@@ -38,7 +38,7 @@ Right-click any folder in the Explorer and choose **Open Interactive Report in B
 
 | Tab | |
 |---|---|
-| **Overview** | Counts, a breakdown by kind, connections by type, the most connected components and all problems |
+| **Overview** | Counts (including skills and agents nothing refers to), a breakdown by kind, connections by type, the most connected components and all problems |
 | **Explore** | Pick one component and see only its connections as a Mermaid diagram. Choose the direction and how many steps to follow, click a box to continue from there, or copy the Mermaid text |
 | **Network** | Force-directed graph; the legend hides kinds |
 | **Circle** | Components grouped by kind around a circle |
@@ -85,7 +85,7 @@ Lines are **solid** when declared, **dashed** for explicit links and **dotted** 
 - Broken links, `@imports` and `${CLAUDE_PLUGIN_ROOT}` paths
 - Invalid YAML frontmatter or JSON config
 - Skills and agents without a `description`, and skill names that differ from their folder
-- Skills and agents nothing refers to (as information, since Claude can still pick them on its own)
+- Skills and agents nothing refers to (as information, and only with `pluginmap.reportOrphans` on, since Claude can still pick them on its own)
 
 ## Where it looks
 
@@ -100,7 +100,7 @@ Lines are **solid** when declared, **dashed** for explicit links and **dotted** 
 |---|---|---|
 | `pluginmap.includeUserConfig` | `false` | Also scan `~/.claude` |
 | `pluginmap.detectMentions` | `true` | Find names mentioned in plain text |
-| `pluginmap.reportOrphans` | `true` | Report unreferenced skills and agents |
+| `pluginmap.reportOrphans` | `false` | Report unreferenced skills and agents |
 | `pluginmap.maxDepth` | `8` | How deep to search for plugins |
 | `pluginmap.ignoreFolders` | `node_modules`, `.git`, … | Folders to skip |
 

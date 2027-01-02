@@ -131,7 +131,7 @@ test('names from a plugin outside the workspace become external nodes', () => {
   ]);
   assert.equal(codes(g, 'external-reference').length, 3);
   assert.deepEqual(g.problems.filter(p => p.severity !== 'info'), []);
-  assert.equal(g.nodes.find(n => n.name === 'helper')?.meta.problems, 1, 'only the orphan note counts');
+  assert.equal(g.nodes.find(n => n.name === 'helper')?.meta.problems, undefined, 'an external reference does not mark the component');
 });
 
 test('rules in a plugin are scanned, including names in a table', () => {
@@ -320,4 +320,11 @@ test('a missing file behind a path variable is reported once', () => {
   });
   assert.equal(codes(g, 'broken-path').length, 2);
   assert.equal(codes(g, 'broken-link').length, 0);
+});
+
+test('unreferenced components are only reported when asked', () => {
+  const root = project({ '.claude/skills/alone/SKILL.md': md('alone') });
+  assert.deepEqual(scan(root).problems, []);
+  const g = buildGraph({ roots: [root], homeDir: path.join(tmp, 'no-home'), reportOrphans: true });
+  assert.equal(codes(g, 'orphan').length, 1);
 });

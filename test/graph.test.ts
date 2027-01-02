@@ -107,7 +107,7 @@ for (const [name, text] of Object.entries(FILES)) {
   fs.mkdirSync(path.dirname(f), { recursive: true });
   fs.writeFileSync(f, text);
 }
-const graph = buildGraph({ roots: [root], homeDir: path.join(root, 'no-home') });
+const graph = buildGraph({ roots: [root], homeDir: path.join(root, 'no-home'), reportOrphans: true });
 
 const node = (kind: string, name: string) => {
   const n = graph.nodes.find(x => x.kind === kind && x.name === name);

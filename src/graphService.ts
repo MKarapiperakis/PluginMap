@@ -67,7 +67,7 @@ export class GraphService implements vscode.Disposable {
       roots,
       includeUserConfig: cfg.get<boolean>('includeUserConfig', false),
       detectMentions: cfg.get<boolean>('detectMentions', true),
-      reportOrphans: cfg.get<boolean>('reportOrphans', true),
+      reportOrphans: cfg.get<boolean>('reportOrphans', false),
       maxDepth: cfg.get<number>('maxDepth', 8),
       ignoreFolders: cfg.get<string[]>('ignoreFolders', DEFAULT_IGNORE),
     });

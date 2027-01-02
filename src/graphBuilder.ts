@@ -115,7 +115,7 @@ class GraphBuilder {
     this.resolveDeclared();
     for (const c of this.md) { this.scanText({ node: c.node, text: c.parsed.body, scope: c.scope, baseDir: path.dirname(c.node.file!), line: c.parsed.bodyStartLine }, true); }
     for (const t of this.commandTexts) { this.scanText(t, false); }
-    if (this.options.reportOrphans ?? true) { this.findOrphans(); }
+    if (this.options.reportOrphans ?? false) { this.findOrphans(); }
 
     const counts = new Map<string, number>();
     for (const p of this.problems) {

@@ -171,8 +171,8 @@
         },
         "pluginmap.reportOrphans": {
           "type": "boolean",
-          "default": true,
-          "description": "Report skills and agents that no other component refers to (as information in the Problems panel)."
+          "default": false,
+          "description": "Report skills and agents that no other component refers to (as information in the Problems panel). This is often normal, because Claude can pick them from their description."
         },
         "pluginmap.maxDepth": {
           "type": "number",

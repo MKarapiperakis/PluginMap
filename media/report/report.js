@@ -251,12 +251,15 @@
     const counts = {};
     for (const n of g.nodes) { counts[n.kind] = (counts[n.kind] || 0) + 1; }
     const conns = g.edges.filter(e => e.kind !== 'contains');
+    // From the connections, so it does not depend on the reportOrphans setting.
+    const unreferenced = g.nodes.filter(n => (n.kind === 'skill' || n.kind === 'agent') && !inDegree.get(n.id)).length;
     const sev = s => g.problems.filter(p => p.severity === s).length;
 
     const stats = h('section', { class: 'stats' },
       KIND_ORDER.filter(k => counts[k] && k !== 'tool' && k !== 'file').map(k =>
         h('div', { class: 'stat' }, h('div', { class: 'n' }, counts[k]), h('div', { class: 'l' }, dot(k), KINDS[k].label))),
       h('div', { class: 'stat' }, h('div', { class: 'n' }, conns.length), h('div', { class: 'l' }, 'Connections')),
+      h('div', { class: 'stat', title: 'Skills and agents that nothing refers to. Claude can still pick them from their description.' }, h('div', { class: 'n' }, unreferenced), h('div', { class: 'l' }, 'Unreferenced')),
       h('div', { class: 'stat' }, h('div', { class: 'n', style: sev('error') ? `color:${cssVar('--error')}` : '' }, sev('error')), h('div', { class: 'l' }, 'Errors')),
       h('div', { class: 'stat' }, h('div', { class: 'n' }, sev('warning')), h('div', { class: 'l' }, 'Warnings')));
 
