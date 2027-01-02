@@ -72,8 +72,9 @@ window.createExplore = function (host, ctx) {
       lines.push(`  linkStyle ${i} stroke:${EDGE_COLORS[e.kind] || '#888888'},stroke-width:2px${dash}`);
     });
     for (const k of new Set(nodes.map(n => n.kind))) {
-      lines.push(`  classDef ${k} fill:${kindOf(k).color}22,stroke:${kindOf(k).color},stroke-width:1.5px${k === 'external' ? ',stroke-dasharray:4 3' : ''}`);
-      lines.push(`  class ${nodes.filter(n => n.kind === k).map(n => ids.get(n.id)).join(',')} ${k}`);
+      // The prefix is needed because "style" is a Mermaid keyword.
+      lines.push(`  classDef kind-${k} fill:${kindOf(k).color}22,stroke:${kindOf(k).color},stroke-width:1.5px${k === 'external' ? ',stroke-dasharray:4 3' : ''}`);
+      lines.push(`  class ${nodes.filter(n => n.kind === k).map(n => ids.get(n.id)).join(',')} kind-${k}`);
     }
     lines.push(`  style n0 fill:${kindOf(nodes[0].kind).color}55,stroke-width:4px`);
     return lines.join('\n');

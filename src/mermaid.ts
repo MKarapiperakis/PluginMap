@@ -60,9 +60,10 @@ export function toMermaid(graph: Graph, options: MermaidOptions = {}): string {
 
   const used = new Set(kept.map(n => n.kind));
   for (const k of used) {
-    lines.push(`  classDef ${k} fill:${COLORS[k]}22,stroke:${COLORS[k]},stroke-width:2px${k === 'external' ? ',stroke-dasharray:4 3' : ''}`);
+    // The prefix is needed because "style" is a Mermaid keyword.
+    lines.push(`  classDef kind-${k} fill:${COLORS[k]}22,stroke:${COLORS[k]},stroke-width:2px${k === 'external' ? ',stroke-dasharray:4 3' : ''}`);
     const members = kept.filter(n => n.kind === k).map(n => mid(n.id));
-    if (members.length) { lines.push(`  class ${members.join(',')} ${k}`); }
+    if (members.length) { lines.push(`  class ${members.join(',')} kind-${k}`); }
   }
   return lines.join('\n');
 }

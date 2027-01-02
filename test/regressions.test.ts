@@ -495,3 +495,8 @@ test('placeholder links are not broken links', () => {
   assert.equal(codes(g, 'broken-link').length, 2);
   assert.deepEqual(edges(g), ['CLAUDE.md > references > LICENSE (link)']);
 });
+
+test('Mermaid class names are not keywords', () => {
+  const m = toMermaid(build({ [PLUGIN]: manifest(), 'output-styles/a.md': md('a') }));
+  assert.ok(m.includes('classDef kind-style ') && !/(classDef|class \S+) style\b/.test(m));
+});
