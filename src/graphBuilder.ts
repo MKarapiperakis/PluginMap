@@ -306,7 +306,11 @@ class GraphBuilder {
 
     for (const memory of ['CLAUDE.md', 'CLAUDE.local.md']) {
       const f = path.join(dir, memory);
-      if (isFile(f)) { this.addMarkdown(scope, 'rule', f, memory); }
+      const node = isFile(f) ? this.addMarkdown(scope, 'rule', f, memory) : undefined;
+      // With a .claude folder next to it, the file may be for working on the repository itself.
+      if (node && memory === 'CLAUDE.md' && !isDir(path.join(dir, '.claude'))) {
+        this.problem('warning', 'plugin-claude-md', 'Claude Code does not load CLAUDE.md from a plugin. Put these instructions in a skill.', f, 0, node.id);
+      }
     }
     return scope;
   }

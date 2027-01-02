@@ -86,6 +86,7 @@ Lines are **solid** when declared, **dashed** for explicit links and **dotted** 
 - Names from plugins outside the workspace, in frontmatter or `subagent_type` (as information)
 - Broken links, `@imports` and `${CLAUDE_PLUGIN_ROOT}` paths
 - Invalid YAML frontmatter or JSON config
+- A `CLAUDE.md` at a plugin's root, which Claude Code does not load
 - Files in a default folder such as `commands/` that Claude Code ignores, because `plugin.json` names another place (as information)
 - Skills and agents without a `description`, and skill names that differ from their folder
 - Skills and agents nothing refers to (as information, and only with `pluginmap.reportOrphans` on, since Claude can still pick them on its own)

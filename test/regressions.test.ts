@@ -467,3 +467,11 @@ test('a manifest that names the default folder ignores nothing', () => {
   assert.deepEqual(names(one, 'command'), ['a']);
   assert.match(codes(one, 'default-folder-ignored')[0], /ignores 1 file in the default "commands\/" folder/);
 });
+
+test('CLAUDE.md in a plugin is not loaded', () => {
+  const g = build({ [PLUGIN]: manifest(), 'CLAUDE.md': 'x', 'sub/CLAUDE.md': 'x' });
+  assert.deepEqual(names(g, 'rule'), ['CLAUDE.md', 'sub/CLAUDE.md']);
+  assert.equal(codes(g, 'plugin-claude-md').length, 1);
+  assert.deepEqual(codes(build({ [PLUGIN]: manifest(), 'CLAUDE.md': 'x', '.claude/settings.json': '{}' }), 'plugin-claude-md'), []);
+  assert.deepEqual(codes(build({ '.claude/settings.json': '{}', 'CLAUDE.md': 'x' }), 'plugin-claude-md'), []);
+});
