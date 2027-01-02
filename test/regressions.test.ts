@@ -500,3 +500,62 @@ test('Mermaid class names are not keywords', () => {
   const m = toMermaid(build({ [PLUGIN]: manifest(), 'output-styles/a.md': md('a') }));
   assert.ok(m.includes('classDef kind-style ') && !/(classDef|class \S+) style\b/.test(m));
 });
+
+test('hook arguments are scanned', () => {
+  const g = build({
+    [PLUGIN]: manifest(), 'a.js': '',
+    'hooks/hooks.json': JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/a.js', '${CLAUDE_PLUGIN_ROOT}/gone.js'] }] }] } }),
+  });
+  assert.deepEqual(edges(g), ['Stop > runs > a.js (link)']);
+  assert.equal(codes(g, 'broken-path').length, 1);
+});
+
+test('MCP bundles are servers, not broken JSON', () => {
+  const g = build({ [PLUGIN]: manifest({ mcpServers: ['./b.mcpb', 'https://x.y/z.mcpb'] }), 'b.mcpb': 'PK' });
+  assert.deepEqual(names(g, 'mcp'), ['b', 'z']);
+  assert.deepEqual(g.problems, []);
+});
+
+test('plugin agents in subfolders have a longer name', () => {
+  const g = build({
+    [PLUGIN]: manifest(), 'agents/review/a.md': md('audit'), 'agents/deploy/a.md': md('audit'),
+    'commands/go.md': md('go', 'subagent_type: "plug:review:audit"\nsubagent_type: "plug:deploy:audit"'),
+  });
+  assert.deepEqual(g.problems, []);
+  assert.equal(edges(g).length, 2);
+  assert.equal(codes(build({ [PLUGIN]: manifest(), 'agents/a.md': md('x'), 'agents/b.md': md('x') }), 'duplicate-name').length, 1);
+});
+
+test('two manifest commands may share a file', () => {
+  const g = build({ [PLUGIN]: manifest({ commands: { a: { source: './s.md', description: 'd' }, b: { source: './s.md', description: 'd' } } }), 's.md': 'x' });
+  assert.deepEqual(names(g, 'command'), ['a', 'b']);
+});
+
+test('missing manifest paths are reported', () => {
+  const g = build({ [PLUGIN]: manifest({ commands: './nope/', hooks: ['./no.json', {}], experimental: { monitors: './m.json' } }) });
+  assert.deepEqual(codes(g, 'broken-path'), ['"./nope/" in "commands" does not exist', '"./no.json" in "hooks" does not exist', '"./m.json" in "monitors" does not exist']);
+});
+
+test('a skill at the root of a plugin has no folder to match', () => {
+  assert.deepEqual(build({ [PLUGIN]: manifest(), 'SKILL.md': md('any') }).problems, []);
+});
+
+test('paths that stand for several files are not missing', () => {
+  const r = '${CLAUDE_PLUGIN_ROOT}/s/f-';
+  const g = build({ [PLUGIN]: manifest(), 'skills/a/SKILL.md': md('a', `${r}<name>.md ${r}{x}.md ${r}*.md ${r}$X.md\n[${r}1.md](${r}1.md)`) });
+  assert.deepEqual(codes(g, 'broken-path'), ['"${CLAUDE_PLUGIN_ROOT}/s/f-1.md" does not exist']);
+});
+
+test('a code block is only closed by its own marks', () => {
+  const g = build({ '.claude/skills/a/SKILL.md': md('a', '````md\n```\n[x](gone.md)\n```\n````\n~~~\n```\n~~~\n```x```\n[z](real.md)') });
+  assert.deepEqual(codes(g, 'broken-link'), ['Link target "real.md" does not exist']);
+});
+
+test('links with brackets, spaces and single-quoted titles', () => {
+  const g = build({
+    '.claude/skills/a/b(1).md': '', '.claude/skills/a/my file.md': '',
+    '.claude/skills/a/SKILL.md': md('a', "[x](b(1).md) [y](<my file.md>) [z](gone.md 'T') [t]({url(name)})"),
+  });
+  assert.deepEqual(codes(g, 'broken-link'), ['Link target "gone.md" does not exist']);
+  assert.equal(edges(g).length, 2);
+});
