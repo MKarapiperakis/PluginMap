@@ -650,6 +650,16 @@ class GraphBuilder {
       if (isFile(target)) { linkFile(target, m.index!, raw); }
       else if (!exists(target) && !inFence(m.index!)) { this.problem('warning', 'broken-path', `"${raw}" does not exist`, file, lineAt(m.index!), node.id); }
     }
+    // ${CLAUDE_SKILL_DIR}/path: the folder of the SKILL.md that uses it.
+    const skillDir = node.kind === 'skill' && file ? path.dirname(file) : undefined;
+    if (skillDir) {
+      for (const m of text.matchAll(/\$\{?CLAUDE_SKILL_DIR\}?["']?[\\/]([\w.\-\/\\]+)/g)) {
+        const raw = m[0].replace(/["']/g, '').replace(/\.+$/, '');
+        const target = path.resolve(skillDir, m[1].replace(/\.+$/, ''));
+        if (isFile(target)) { linkFile(target, m.index!, raw); }
+        else if (!exists(target) && !inFence(m.index!)) { this.problem('warning', 'broken-path', `"${raw}" does not exist`, file, lineAt(m.index!), node.id); }
+      }
+    }
     // $CLAUDE_PROJECT_DIR/path
     for (const m of text.matchAll(/\$\{?CLAUDE_PROJECT_DIR\}?["']?[\\/]([\w.\-\/\\]+)/g)) {
       const projectDir = scope.kind === 'project' ? path.dirname(scope.dir) : baseDir;
@@ -662,6 +672,8 @@ class GraphBuilder {
       for (const m of text.matchAll(/\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
         let target = m[1];
         if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('#')) { continue; }
+        // Paths that start with a variable are handled above. Others, such as ${user_config.x}, are only known at run time.
+        if (/^\$(?:\{|[A-Z_])/.test(target)) { continue; }
         target = target.replace(/[#?].*$/, '');
         try { target = decodeURIComponent(target); } catch { /* keep as is */ }
         if (!target) { continue; }

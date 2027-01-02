@@ -301,3 +301,23 @@ test('empty frontmatter keeps the whole body', () => {
   assert.equal(p.bodyStartLine, 2);
   assert.deepEqual(parseMarkdown('---\nname: a\n---\nb').data, { name: 'a' });
 });
+
+test('links that start with a path variable are resolved', () => {
+  const g = build({
+    [PLUGIN]: manifest(),
+    'scripts/run.sh': 'x',
+    'skills/a/p.md': 'x',
+    'skills/a/SKILL.md': md('a', '[p](${CLAUDE_SKILL_DIR}/p.md) [r](${CLAUDE_PLUGIN_ROOT}/scripts/run.sh) [d](${CLAUDE_PLUGIN_ROOT}/scripts) [u](${user_config.url}/x.md)'),
+  });
+  assert.deepEqual(g.problems.filter(p => p.code.startsWith('broken')), []);
+  assert.equal(edges(g).length, 2);
+});
+
+test('a missing file behind a path variable is reported once', () => {
+  const g = build({
+    [PLUGIN]: manifest(),
+    'skills/a/SKILL.md': md('a', '[x](${CLAUDE_SKILL_DIR}/no.md)\n[y](${CLAUDE_PLUGIN_ROOT}/no.sh)'),
+  });
+  assert.equal(codes(g, 'broken-path').length, 2);
+  assert.equal(codes(g, 'broken-link').length, 0);
+});
